@@ -7,10 +7,17 @@ edition = "2021"
 rust-version = "1.77"
 default-run = "gm8emulator"
 
+[lib]
+name = "gm8emulator"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gm8emulator"
+path = "src/main.rs"
+
 [build-dependencies]
 gl_generator = "0.14"
-
-[target.'cfg(windows)'.build-dependencies]
+# Only used when building for Windows on a Windows host, but build.rs refers to it on every host
 winres = "0.1"
 
 [dependencies]
@@ -28,6 +35,9 @@ image = { version = "0.25.6", features = ["bmp", "gif", "ico", "jpeg", "png", "t
 imgui = { version = "0.12", features = ["tables-api"] }
 indexmap = { version = "2.5.0", features = ["serde"] }  # 2.11.4
 lzzzz = "2.0"
+# OGG Vorbis decoding for the supersound.dll re-implementation (lewton: MIT OR Apache-2.0, used as MIT; ogg: BSD-3-Clause)
+lewton = "0.10"
+ogg = "0.8"
 phf = { version = "0.13", features = ["macros"] }
 ramen = { git = "https://github.com/viriuwu/ramen", features = ["input", "parking-lot"] }
 rect_packer = "0.2"

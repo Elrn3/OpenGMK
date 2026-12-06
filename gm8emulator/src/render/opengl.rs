@@ -8,7 +8,7 @@ use crate::{
 };
 use ramen::{connection::Connection, window::Window};
 use rect_packer::DensePacker;
-use std::{any::Any, f64::consts::PI, ffi::CStr, mem::{offset_of, size_of}, ptr};
+use std::{any::Any, collections::HashMap, f64::consts::PI, ffi::CStr, mem::{offset_of, size_of}, ptr};
 
 /// Auto-generated OpenGL bindings from gl_generator
 pub mod gl {
@@ -23,10 +23,50 @@ mod wgl;
 mod wgl_ffi;
 #[cfg(target_os = "windows")]
 use wgl as native_gl;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 pub mod glx;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 use glx as native_gl;
+#[cfg(target_os = "android")]
+mod egl;
+#[cfg(target_os = "android")]
+use egl as native_gl;
+
+/// True when the renderer runs on OpenGL ES 3.0 (Android) rather than desktop OpenGL 3.3.
+/// The differences are small: a few functions don't exist there, and some formats must match exactly.
+const GLES: bool = cfg!(target_os = "android");
+
+/// Passes shader source to OpenGL. The shaders are written so they also compile as GLSL ES 3.00,
+/// they only need a different version line and default precisions there.
+unsafe fn set_shader_source(gl: &gl::Gl, shader: GLuint, source: &[u8]) {
+    if GLES {
+        let text = std::str::from_utf8(source).unwrap_or("").trim_end_matches('\0');
+        let body = text.strip_prefix("#version 330 core").unwrap_or(text);
+        let es = format!(
+            "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;{}\0",
+            body
+        );
+        gl.ShaderSource(shader, 1, &(es.as_ptr().cast()), ptr::null());
+    } else {
+        gl.ShaderSource(shader, 1, &(source.as_ptr().cast()), ptr::null());
+    }
+}
+
+/// Allocates the depth texture bound to TEXTURE_2D, filled with `data` if given.
+/// OpenGL ES 3.0 does not accept float data for these formats, so there it is always left uninitialised.
+unsafe fn depth_tex_image(gl: &gl::Gl, format: GLint, width: GLsizei, height: GLsizei, data: Option<&[f32]>) {
+    if GLES {
+        gl.TexImage2D(gl::TEXTURE_2D, 0, format, width, height, 0, gl::DEPTH_COMPONENT, gl::UNSIGNED_INT, ptr::null());
+    } else {
+        let data = data.map_or(ptr::null(), |d| d.as_ptr().cast());
+        gl.TexImage2D(gl::TEXTURE_2D, 0, format, width, height, 0, gl::DEPTH_COMPONENT, gl::FLOAT, data);
+    }
+}
+
+/// Converts BGRA pixel data to RGBA (OpenGL ES only takes RGBA uploads).
+fn bgra_to_rgba(pixels: &[u8]) -> Vec<u8> {
+    pixels.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect()
+}
 
 macro_rules! shader_file {
     ($path: expr) => {
@@ -88,6 +128,9 @@ struct RenderState {
     fog_enabled: GLBool,
     fog_begin: f32,
     fog_end: f32,
+    // std140 aligns vec4 members to 16 bytes, so the shader expects fog_colour at offset 576, not 564.
+    // Without this the buffer was also 12 bytes smaller than the uniform block, which OpenGL ES can refuse to draw with.
+    fog_colour_padding: [u32; 3],
     fog_colour: [f32; 4],
     // end of shader stuff
     end_of_uniform: (),
@@ -124,6 +167,7 @@ impl Default for RenderState {
             fog_enabled: GLBool::False,
             fog_begin: 0.0,
             fog_end: 0.0,
+            fog_colour_padding: [0; 3],
             lighting: GLBool::False,
             gouraud: GLBool::True,
             ambient_colour: [0.0; 4],
@@ -143,11 +187,8 @@ impl Default for RenderState {
 }
 
 impl RenderState {
-    fn update_matrix(&mut self, gl: &gl::Gl) {
-        let mut viewport = [0; 4];
-        unsafe {
-            gl.GetIntegerv(gl::VIEWPORT, viewport.as_mut_ptr());
-        }
+    /// `viewport` is the current GL viewport (x, y, w, h).
+    fn update_matrix(&mut self, viewport: [GLint; 4]) {
         let offset_x = 1.0 / f64::from(viewport[2]);
         let offset_y = 1.0 / f64::from(viewport[3]);
         // build viewproj matrix
@@ -200,6 +241,13 @@ pub struct RendererImpl {
     loc_gm81_normalize: GLint, // uniform bool gm81_normalize
     loc_tex: GLint,            // uniform sampler2D tex
     buf_state: GLuint,         // uniform RenderState state
+
+    /// Sizes of colour textures. Only kept on OpenGL ES 3.0, which can't query them (see `bound_texture_size`).
+    tex_sizes: HashMap<GLuint, (GLint, GLint)>,
+    /// The current viewport (x, y, w, h), kept here rather than queried with glGetIntegerv(GL_VIEWPORT):
+    /// that query is a needless round trip, and the Android emulator's GL ES driver raises a bogus
+    /// GL_INVALID_FRAMEBUFFER_OPERATION for it.
+    viewport: [GLint; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -408,11 +456,13 @@ impl RendererImpl {
             let mut v_min: GLint = 0;
             gl.GetIntegerv(gl::MAJOR_VERSION, &mut v_maj);
             gl.GetIntegerv(gl::MINOR_VERSION, &mut v_min);
+            let required = if GLES { (3, 0) } else { OPENGL_VERSION };
             assert!(
-                (v_maj == OPENGL_VERSION.0 && v_min >= OPENGL_VERSION.1) || v_maj > OPENGL_VERSION.0,
-                "OpenGL version {}.{} or later is required, but found version {}.{}",
-                OPENGL_VERSION.0,
-                OPENGL_VERSION.1,
+                (v_maj == required.0 && v_min >= required.1) || v_maj > required.0,
+                "OpenGL{} version {}.{} or later is required, but found version {}.{}",
+                if GLES { " ES" } else { "" },
+                required.0,
+                required.1,
                 v_maj,
                 v_min
             );
@@ -422,7 +472,7 @@ impl RendererImpl {
 
             // Compile vertex shader
             let vertex_shader = gl.CreateShader(gl::VERTEX_SHADER);
-            gl.ShaderSource(vertex_shader, 1, &(VERTEX_SHADER_SOURCE.as_ptr().cast()), ptr::null());
+            set_shader_source(&gl, vertex_shader, VERTEX_SHADER_SOURCE);
             gl.CompileShader(vertex_shader);
 
             // Check for vertex shader compile errors
@@ -434,7 +484,7 @@ impl RendererImpl {
 
             // Compile fragment shader
             let fragment_shader = gl.CreateShader(gl::FRAGMENT_SHADER);
-            gl.ShaderSource(fragment_shader, 1, &(FRAGMENT_SHADER_SOURCE.as_ptr().cast()), ptr::null());
+            set_shader_source(&gl, fragment_shader, FRAGMENT_SHADER_SOURCE);
             gl.CompileShader(fragment_shader);
 
             // Check for fragment shader compile errors
@@ -483,7 +533,10 @@ impl RendererImpl {
             gl.DepthFunc(gl::LEQUAL);
 
             // Use DX provoking vertex convention
-            gl.ProvokingVertex(gl::FIRST_VERTEX_CONVENTION);
+            // (OpenGL ES always uses the last vertex; this only affects flat shading of 3D models)
+            if !GLES {
+                gl.ProvokingVertex(gl::FIRST_VERTEX_CONVENTION);
+            }
 
             // Create and bind the VBO once
             let mut commands_vbo: GLuint = 0;
@@ -568,17 +621,7 @@ impl RendererImpl {
             );
             gl.GenTextures(1, &mut framebuffer_zbuf);
             gl.BindTexture(gl::TEXTURE_2D, framebuffer_zbuf);
-            gl.TexImage2D(
-                gl::TEXTURE_2D,      // target
-                0,                   // level
-                zbuf_format,         // internalformat
-                options.size.0 as _, // width
-                options.size.1 as _, // height
-                0,                   // border ("must be 0")
-                gl::DEPTH_COMPONENT, // format
-                gl::FLOAT,           // type
-                ptr::null(),         // data
-            );
+            depth_tex_image(&gl, zbuf_format, options.size.0 as _, options.size.1 as _, None);
             gl.GenFramebuffers(1, &mut framebuffer_fbo);
             gl.BindFramebuffer(gl::FRAMEBUFFER, framebuffer_fbo);
             gl.FramebufferTexture2D(
@@ -641,8 +684,14 @@ impl RendererImpl {
                 loc_tex: gl.GetUniformLocation(program, b"tex\0".as_ptr().cast()),
                 buf_state,
 
+                tex_sizes: HashMap::new(),
+                viewport: [0, 0, options.size.0 as _, options.size.1 as _],
+
                 gl,
             };
+            // Make the GL viewport match the one recorded above
+            renderer.gl.Viewport(0, 0, options.size.0 as _, options.size.1 as _);
+            renderer.remember_texture_size(framebuffer_texture, options.size.0 as _, options.size.1 as _);
             assert_eq!(renderer.gl.GetError(), 0);
 
             // default uniform values
@@ -668,13 +717,31 @@ impl RendererImpl {
         }
     }
 
+    /// Remembers the size of a colour texture that was just (re)defined, for `bound_texture_size`.
+    fn remember_texture_size(&mut self, texture: GLuint, width: GLint, height: GLint) {
+        if GLES {
+            self.tex_sizes.insert(texture, (width, height));
+        }
+    }
+
+    /// Returns the size of `texture`, which must currently be bound to TEXTURE_2D.
+    /// OpenGL ES 3.0 has no glGetTexLevelParameteriv, so there the size remembered at creation is used.
+    unsafe fn bound_texture_size(&self, texture: GLuint) -> (GLint, GLint) {
+        if GLES {
+            self.tex_sizes.get(&texture).copied().unwrap_or((0, 0))
+        } else {
+            let (mut width, mut height) = (0, 0);
+            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_WIDTH, &mut width);
+            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_HEIGHT, &mut height);
+            (width, height)
+        }
+    }
+
     fn setup_frame(&mut self, clear_colour: Colour) {
         unsafe {
             // get framebuffer size
-            let (mut width, mut height) = (0, 0);
             self.gl.BindTexture(gl::TEXTURE_2D, self.framebuffer.texture);
-            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_WIDTH, &mut width);
-            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_HEIGHT, &mut height);
+            let (width, height) = self.bound_texture_size(self.framebuffer.texture);
             // set view
             self.set_view(0, 0, width, height, 0.0, 0, 0, width, height);
             // clear screen
@@ -698,7 +765,7 @@ impl RendererImpl {
             if self.queue_render_state.view_matrix != self.next_render_state.view_matrix
                 || self.queue_render_state.proj_matrix != self.next_render_state.proj_matrix
             {
-                self.next_render_state.update_matrix(&self.gl);
+                self.next_render_state.update_matrix(self.viewport);
             }
 
             let mut old_render_state = self.next_render_state.clone();
@@ -820,7 +887,10 @@ impl RendererTrait for RendererImpl {
             }
             assert_eq!(self.gl.GetError(), 0);
         }
-        size.max(0) as u32
+        // Texture atlases are sized in powers of two, but some drivers report a limit that isn't one (the Mali
+        // driver on a Pixel 7 reports 16383), so use the biggest power of two within the limit.
+        let size = size.max(0) as u32;
+        if size.is_power_of_two() { size } else { size.next_power_of_two() / 2 }
     }
 
     fn push_atlases(&mut self, mut atl: AtlasBuilder) -> Result<(), String> {
@@ -850,16 +920,17 @@ impl RendererTrait for RendererImpl {
                     self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::REPEAT as _);
                     self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::REPEAT as _);
                     self.gl.TexImage2D(
-                        gl::TEXTURE_2D,    // target
-                        0,                 // level
-                        gl::RGBA as _,     // internalformat
-                        width as _,        // width
-                        height as _,       // height
-                        0,                 // border ("must be 0")
-                        gl::BGRA,          // format
-                        gl::UNSIGNED_BYTE, // type
-                        ptr::null(),       // data
+                        gl::TEXTURE_2D,                          // target
+                        0,                                       // level
+                        gl::RGBA as _,                           // internalformat
+                        width as _,                              // width
+                        height as _,                             // height
+                        0,                                       // border ("must be 0")
+                        if GLES { gl::RGBA } else { gl::BGRA },  // format
+                        gl::UNSIGNED_BYTE,                       // type
+                        ptr::null(),                             // data
                     );
+                    self.remember_texture_size(tex_id, width as _, height as _);
                 }
                 buf
             };
@@ -877,16 +948,23 @@ impl RendererTrait for RendererImpl {
                     self.current_atlas = atl_ref.atlas_id;
                 }
 
+                let rgba;
+                let (format, data) = if GLES {
+                    rgba = bgra_to_rgba(pixels);
+                    (gl::RGBA, rgba.as_ptr())
+                } else {
+                    (gl::BGRA, pixels.as_ptr())
+                };
                 self.gl.TexSubImage2D(
-                    gl::TEXTURE_2D,       // target
-                    0,                    // level
-                    atl_ref.x as _,       // xoffset
-                    atl_ref.y as _,       // yoffset
-                    atl_ref.w as _,       // width
-                    atl_ref.h as _,       // height
-                    gl::BGRA,             // format
-                    gl::UNSIGNED_BYTE,    // type
-                    pixels.as_ptr() as _, // pixels
+                    gl::TEXTURE_2D,    // target
+                    0,                 // level
+                    atl_ref.x as _,    // xoffset
+                    atl_ref.y as _,    // yoffset
+                    atl_ref.w as _,    // width
+                    atl_ref.h as _,    // height
+                    format,            // format
+                    gl::UNSIGNED_BYTE, // type
+                    data as _,         // pixels
                 );
             }
 
@@ -1021,6 +1099,18 @@ impl RendererTrait for RendererImpl {
             if rect.atlas_id >= self.stock_atlas_count {
                 let tex_id = self.texture_ids[rect.atlas_id as usize].unwrap();
                 unsafe {
+                    // Don't delete a framebuffer, or its textures, while it's bound (see resize_framebuffer)
+                    if let Some(Some(fbo)) = self.fbo_ids.get(rect.atlas_id as usize).copied() {
+                        let (mut draw, mut read) = (0, 0);
+                        self.gl.GetIntegerv(gl::DRAW_FRAMEBUFFER_BINDING, &mut draw);
+                        self.gl.GetIntegerv(gl::READ_FRAMEBUFFER_BINDING, &mut read);
+                        if draw as GLuint == fbo {
+                            self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, self.framebuffer.fbo);
+                        }
+                        if read as GLuint == fbo {
+                            self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, self.framebuffer.fbo);
+                        }
+                    }
                     self.gl.DeleteTextures(1, &tex_id);
                     self.texture_ids[rect.atlas_id as usize] = None;
                     if let Some(Some(zbuf)) = self.zbuf_ids.get(rect.atlas_id as usize) {
@@ -1101,6 +1191,7 @@ impl RendererTrait for RendererImpl {
                 gl::UNSIGNED_BYTE, // type
                 ptr::null(),       // data
             );
+            self.remember_texture_size(tex_id, width, height);
 
             // verify it actually worked
             match self.gl.GetError() {
@@ -1123,17 +1214,7 @@ impl RendererTrait for RendererImpl {
                 let mut zbuf_id: GLuint = 0;
                 self.gl.GenTextures(1, &mut zbuf_id);
                 self.gl.BindTexture(gl::TEXTURE_2D, zbuf_id);
-                self.gl.TexImage2D(
-                    gl::TEXTURE_2D,      // target
-                    0,                   // level
-                    self.zbuf_format,    // internalformat
-                    width as _,          // width
-                    height as _,         // height
-                    0,                   // border ("must be 0")
-                    gl::DEPTH_COMPONENT, // format
-                    gl::FLOAT,           // type
-                    ptr::null(),         // data
-                );
+                depth_tex_image(&self.gl, self.zbuf_format, width as _, height as _, None);
                 self.gl.FramebufferTexture2D(gl::READ_FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::TEXTURE_2D, zbuf_id, 0);
                 match self.gl.GetError() {
                     0 => (),
@@ -1175,6 +1256,7 @@ impl RendererTrait for RendererImpl {
                 self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, *fbo_id);
                 // set viewport here since set_view doesn't
                 self.gl.Viewport(x, y, w, h);
+                self.viewport = [x, y, w, h];
                 self.gl.Scissor(x, y, w, h);
                 assert_eq!(self.gl.GetError(), 0);
             }
@@ -1188,10 +1270,8 @@ impl RendererTrait for RendererImpl {
             self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, self.framebuffer.fbo);
 
             // reset view
-            let (mut fb_width, mut fb_height) = (0, 0);
             self.gl.BindTexture(gl::TEXTURE_2D, self.framebuffer.texture);
-            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_WIDTH, &mut fb_width);
-            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_HEIGHT, &mut fb_height);
+            let (fb_width, fb_height) = self.bound_texture_size(self.framebuffer.texture);
             assert_eq!(self.gl.GetError(), 0);
             self.set_view(0, 0, fb_width, fb_height, 0.0, 0, 0, fb_width, fb_height);
         }
@@ -1316,9 +1396,7 @@ impl RendererTrait for RendererImpl {
             // get old size
             let old_tex = self.framebuffer.texture;
             self.gl.BindTexture(gl::TEXTURE_2D, old_tex);
-            let (mut old_width, mut old_height) = (0, 0);
-            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_WIDTH, &mut old_width);
-            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_HEIGHT, &mut old_height);
+            let (old_width, old_height) = self.bound_texture_size(old_tex);
             // set up new texture
             self.gl.GenTextures(1, &mut self.framebuffer.texture);
             self.gl.BindTexture(gl::TEXTURE_2D, self.framebuffer.texture);
@@ -1334,22 +1412,13 @@ impl RendererTrait for RendererImpl {
                 gl::UNSIGNED_BYTE, // type
                 ptr::null(),       // data
             );
+            self.remember_texture_size(self.framebuffer.texture, width as _, height as _);
             assert_eq!(self.gl.GetError(), 0);
             // set up new zbuffer
             let old_zbuf = self.framebuffer.zbuf;
             self.gl.GenTextures(1, &mut self.framebuffer.zbuf);
             self.gl.BindTexture(gl::TEXTURE_2D, self.framebuffer.zbuf);
-            self.gl.TexImage2D(
-                gl::TEXTURE_2D,      // target
-                0,                   // level
-                self.zbuf_format,    // internalformat
-                width as _,          // width
-                height as _,         // height
-                0,                   // border ("must be 0")
-                gl::DEPTH_COMPONENT, // format
-                gl::FLOAT,           // type
-                ptr::null(),         // data
-            );
+            depth_tex_image(&self.gl, self.zbuf_format, width as _, height as _, None);
             assert_eq!(self.gl.GetError(), 0);
             // set up new fbo
             let old_fbo = self.framebuffer.fbo;
@@ -1387,6 +1456,10 @@ impl RendererTrait for RendererImpl {
                 gl::NEAREST,
             );
             assert_eq!(self.gl.GetError(), 0);
+            // Stop reading from the old framebuffer before it may be deleted below. Deleting a bound framebuffer is
+            // allowed, but the Android emulator's GL ES driver mishandles it and every framebuffer operation after
+            // that fails.
+            self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, self.framebuffer.fbo);
             if store {
                 // store old texture and fbo, delete previous stored one
                 if let Some(framebuffer) = &self.stored_framebuffer {
@@ -1485,6 +1558,11 @@ impl RendererTrait for RendererImpl {
     fn stored_zbuffer(&self) -> Box<[f32]> {
         let fb = self.stored_framebuffer.unwrap_or(self.framebuffer);
         unsafe {
+            if GLES {
+                // Depth can't be read back on OpenGL ES 3.0. The zbuffer has the size of its colour texture.
+                let (width, height) = self.tex_sizes.get(&fb.texture).copied().unwrap_or((0, 0));
+                return vec![1.0; (width * height) as usize].into_boxed_slice()
+            }
             self.gl.BindTexture(gl::TEXTURE_2D, fb.zbuf);
             let mut width = 0;
             let mut height = 0;
@@ -1524,21 +1602,12 @@ impl RendererTrait for RendererImpl {
                 gl::UNSIGNED_BYTE,
                 rgba.as_ptr().cast(),
             );
+            self.remember_texture_size(texture, fb_w as _, fb_h as _);
 
             assert_eq!(self.gl.GetError(), 0);
 
             self.gl.BindTexture(gl::TEXTURE_2D, zbuffer);
-            self.gl.TexImage2D(
-                gl::TEXTURE_2D,
-                0,
-                self.zbuf_format,
-                fb_w as _,
-                fb_h as _,
-                0,
-                gl::DEPTH_COMPONENT,
-                gl::FLOAT,
-                zbuf.as_ptr().cast(),
-            );
+            depth_tex_image(&self.gl, self.zbuf_format, fb_w as _, fb_h as _, Some(&zbuf));
 
             assert_eq!(self.gl.GetError(), 0);
 
@@ -1565,26 +1634,41 @@ impl RendererTrait for RendererImpl {
             let mut prev_tex2d = 0;
             self.gl.GetIntegerv(gl::TEXTURE_BINDING_2D, &mut prev_tex2d);
 
+            let mut prev_read_fbo = 0;
+            self.gl.GetIntegerv(gl::READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
+
             let mut textures = Vec::with_capacity(self.texture_ids.len() - self.stock_atlas_count as usize);
-            for (tex_id, zbuf_id) in self
+            for ((tex_id, zbuf_id), fbo_id) in self
                 .texture_ids
                 .iter()
                 .copied()
                 .zip(self.zbuf_ids.iter().copied())
+                .zip(self.fbo_ids.iter().copied())
                 .skip(self.stock_atlas_count as usize)
             {
                 textures.push(match tex_id {
                     Some(tex_id) => {
                         self.gl.BindTexture(gl::TEXTURE_2D, tex_id);
-                        let mut width = 0;
-                        let mut height = 0;
-                        self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_WIDTH, &mut width);
-                        self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_HEIGHT, &mut height);
+                        let (width, height) = self.bound_texture_size(tex_id);
                         let len = (width * height) as usize;
                         let mut pixels: Vec<u8> = Vec::with_capacity(len * 4);
                         pixels.set_len(len * 4);
-                        self.gl.GetTexImage(gl::TEXTURE_2D, 0, gl::RGBA, gl::UNSIGNED_BYTE, pixels.as_mut_ptr().cast());
-                        let zbuf = if let Some(zbuf_id) = zbuf_id {
+                        if GLES {
+                            // No glGetTexImage on OpenGL ES: read the texture through its framebuffer instead
+                            match fbo_id {
+                                Some(fbo) => {
+                                    self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, fbo);
+                                    self.gl.ReadPixels(0, 0, width, height, gl::RGBA, gl::UNSIGNED_BYTE, pixels.as_mut_ptr().cast());
+                                },
+                                None => pixels.fill(0),
+                            }
+                        } else {
+                            self.gl.GetTexImage(gl::TEXTURE_2D, 0, gl::RGBA, gl::UNSIGNED_BYTE, pixels.as_mut_ptr().cast());
+                        }
+                        let zbuf = if GLES {
+                            // Depth can't be read back on OpenGL ES 3.0
+                            zbuf_id.map(|_| vec![1.0f32; len].into_boxed_slice())
+                        } else if let Some(zbuf_id) = zbuf_id {
                             self.gl.BindTexture(gl::TEXTURE_2D, zbuf_id);
                             let mut zbuf: Vec<f32> = Vec::with_capacity(len);
                             zbuf.set_len(len);
@@ -1606,6 +1690,7 @@ impl RendererTrait for RendererImpl {
             }
 
             self.gl.BindTexture(gl::TEXTURE_2D, prev_tex2d as _);
+            self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, prev_read_fbo as _);
             assert_eq!(self.gl.GetError(), 0);
 
             textures
@@ -1658,6 +1743,7 @@ impl RendererTrait for RendererImpl {
                         gl::UNSIGNED_BYTE,
                         tex.pixels.as_ptr().cast(),
                     );
+                    self.remember_texture_size(tex_id, tex.width, tex.height);
                     self.texture_ids[i] = Some(tex_id);
 
                     let mut fbo_id = 0;
@@ -1676,17 +1762,7 @@ impl RendererTrait for RendererImpl {
                         let mut zbuf_id = 0;
                         self.gl.GenTextures(1, &mut zbuf_id);
                         self.gl.BindTexture(gl::TEXTURE_2D, zbuf_id);
-                        self.gl.TexImage2D(
-                            gl::TEXTURE_2D,
-                            0,
-                            self.zbuf_format,
-                            tex.width,
-                            tex.height,
-                            0,
-                            gl::DEPTH_COMPONENT,
-                            gl::FLOAT,
-                            zbuf.as_ptr().cast(),
-                        );
+                        depth_tex_image(&self.gl, self.zbuf_format, tex.width, tex.height, Some(zbuf));
                         self.zbuf_ids[i] = Some(zbuf_id);
                         self.gl.FramebufferTexture2D(
                             gl::READ_FRAMEBUFFER,
@@ -2236,6 +2312,7 @@ impl RendererTrait for RendererImpl {
             if port_x >= 0 && port_y >= 0 && port_w >= 0 && port_h >= 0 {
                 unsafe {
                     self.gl.Viewport(port_x, port_y, port_w, port_h);
+                    self.viewport = [port_x, port_y, port_w, port_h];
                     self.gl.Scissor(port_x, port_y, port_w, port_h);
                     assert_eq!(self.gl.GetError(), 0);
                 }
@@ -2442,13 +2519,14 @@ impl RendererTrait for RendererImpl {
             self.flush_queue();
 
             // Get framebuffer size
-            let (mut fb_width, mut fb_height) = (0, 0);
             self.gl.BindTexture(gl::TEXTURE_2D, self.framebuffer.texture);
-            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_WIDTH, &mut fb_width);
-            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_HEIGHT, &mut fb_height);
+            let (fb_width, fb_height) = self.bound_texture_size(self.framebuffer.texture);
 
             // yeah i know but they need to be converted anyway
             let (window_width, window_height) = (window_width as i32, window_height as i32);
+
+            // On phones and tablets the game always fills the screen as far as its aspect ratio allows
+            let scaling = if cfg!(target_os = "android") { Scaling::Aspect(1.0) } else { scaling };
 
             // Scaling
             let (w_x, w_y, w_w, w_h) = match scaling {
@@ -2537,10 +2615,8 @@ impl RendererTrait for RendererImpl {
 
         unsafe {
             // Get framebuffer size
-            let (mut fb_width, mut fb_height) = (0, 0);
             self.gl.BindTexture(gl::TEXTURE_2D, framebuffer.texture);
-            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_WIDTH, &mut fb_width);
-            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_HEIGHT, &mut fb_height);
+            let (fb_width, fb_height) = self.bound_texture_size(framebuffer.texture);
 
             let (width, height) = (w as i32, h as i32);
 
@@ -2573,10 +2649,8 @@ impl RendererTrait for RendererImpl {
     fn stored_size(&self) -> (u32, u32) {
         let framebuffer = self.stored_framebuffer.unwrap_or(self.framebuffer);
         unsafe {
-            let (mut width, mut height) = (0, 0);
             self.gl.BindTexture(gl::TEXTURE_2D, framebuffer.texture);
-            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_WIDTH, &mut width);
-            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_HEIGHT, &mut height);
+            let (width, height) = self.bound_texture_size(framebuffer.texture);
             (
                 u32::try_from(width).expect("Negative width reported by OpenGL"),
                 u32::try_from(height).expect("Negative height reported by OpenGL"),

@@ -5,6 +5,25 @@ pub mod gm81;
 use crate::{reader::ReaderError, upx, GameVersion};
 use std::io::{self, Seek, SeekFrom};
 
+/// Tells whether `find` would recognise the data's format, without decrypting or changing anything, so only a few
+/// small parts of the data are read (and a UPX-packed runner unpacked). Data protected with antidec counts as
+/// recognised without trying to decrypt it. An error means that `find` would fail with it too.
+pub fn identify(exe: &mut io::Cursor<&mut [u8]>, upx_data: Option<(u32, u32)>) -> Result<bool, ReaderError> {
+    let logger = None::<fn(&str)>;
+    match upx_data {
+        Some((max_size, disk_offset)) => {
+            let mut unpacked = upx::unpack(exe, max_size, disk_offset, logger)?;
+            let mut unpacked = io::Cursor::new(&mut *unpacked);
+            Ok(antidec::check80(&mut unpacked)?.is_some() || antidec::check81(&mut unpacked)?.is_some())
+        },
+        None => Ok(antidec::check80(exe)?.is_some()
+            || antidec::check81(exe)?.is_some()
+            || gm80::check(exe, logger)?
+            || gm81::locate(exe, logger)?.is_some()
+            || gm81::locate_lazy(exe, logger)?),
+    }
+}
+
 /// Identifies the game version and start of gamedata header, given a data cursor.
 /// Also removes any version-specific encryptions.
 pub fn find<F>(

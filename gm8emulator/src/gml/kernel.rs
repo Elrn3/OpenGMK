@@ -7742,9 +7742,14 @@ impl Game {
             {
                 self.window.hwnd() as u64 as f64
             }
-            #[cfg(unix)]
+            #[cfg(all(unix, not(target_os = "android")))]
             {
                 self.window.xid()
+            }
+            #[cfg(target_os = "android")]
+            {
+                // There is no native window handle a game could use on Android
+                1.0
             }
         }.into())
     }

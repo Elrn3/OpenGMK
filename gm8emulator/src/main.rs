@@ -1,18 +1,5 @@
-mod action;
-mod asset;
-mod game;
-mod gml;
-mod handleman;
-mod imgui_key_utils;
-mod imgui_utils;
-mod input;
-mod instance;
-mod instancelist;
-mod math;
-mod render;
-mod tile;
-mod types;
-mod util;
+// The emulator itself lives in the library (lib.rs) so it can also be embedded, e.g. in the Android app.
+use gm8emulator::{game, gml};
 
 use game::{
     savestate::{self, SaveState},

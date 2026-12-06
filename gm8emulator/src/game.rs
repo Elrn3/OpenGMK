@@ -597,7 +597,7 @@ impl Game {
         let window_icons = !settings.dont_show_buttons;
 
         let connection = ramen::connection::Connection::new()?;
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "android")))]
         unsafe {
             let display = connection.xdisplay();
             let screen = connection.xscreenid();
@@ -626,7 +626,7 @@ impl Game {
             });
 
         // if unix... pass visual...
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "android")))]
         unsafe {
             let glx = crate::render::opengl::glx::GLX.as_ref().unwrap();
             builder = builder.depth(glx.depth).visual(glx.visual);
@@ -2083,9 +2083,8 @@ impl Game {
                         Event::KeyboardDown(key) => self.input.button_press(input::ramen2vk(key), true),
                         Event::KeyboardUp(key) => self.input.button_release(input::ramen2vk(key), true),
                         Event::MouseMove((x, y)) => {
-                            if let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) {
-                                self.input.mouse_move_to((x, y));
-                            }
+                            let position = self.window_to_game(i32::from(x), i32::from(y));
+                            self.input.mouse_move_to(position);
                         },
                         Event::MouseDown(button) => self.input.mouse_press(input::ramen2mb(button), true),
                         Event::MouseUp(button) => self.input.mouse_release(input::ramen2mb(button), true),
@@ -2102,6 +2101,18 @@ impl Game {
     }
 
     pub fn call_external(&mut self, id: i32, context: &mut Context, args: &[gml::Value]) -> gml::Result<gml::Value> {
+        if crate::devtest::config().is_some() {
+            let label = self.externals.get_external(id).map(|e| (e.signature.dll.clone(), e.signature.symbol.clone()));
+            let result = self.call_external_inner(id, context, args);
+            if let Some((dll, sym)) = label {
+                crate::devtest::log_dll_call(&dll, &sym, args, &result);
+            }
+            return result
+        }
+        self.call_external_inner(id, context, args)
+    }
+
+    fn call_external_inner(&mut self, id: i32, context: &mut Context, args: &[gml::Value]) -> gml::Result<gml::Value> {
         use external::dll;
         if let Some(external) = self.externals.get_external(id) {
             if args.len() != external.signature.type_args.len() {
@@ -2224,9 +2235,14 @@ impl Game {
         let mut time_last = time_now;
         let mut current_frame_time: u32 = 0;
         loop {
+            crate::devtest::before_frame(self);
             self.process_window_events();
 
             self.frame()?;
+
+            if crate::devtest::after_frame(self) {
+                break Ok(self.run_game_end_events()?);
+            }
 
             self.capture_recording_frame(&mut current_frame_time, self.room.speed);
             if let Some(SceneChange::End) = self.scene_change {
@@ -2466,6 +2482,28 @@ impl Game {
             .expect("Failed to open FFmpeg stdin")
             .wait_with_output()
             .expect("ffmpeg recorder should close");
+    }
+
+    /// Where a point in the window is in the game's own pixels. On Android the game is scaled to fit the screen
+    /// with its aspect ratio kept (see the renderer's `present`), so touches are mapped back through that;
+    /// elsewhere the window shows the game at its own size.
+    fn window_to_game(&self, x: i32, y: i32) -> (i32, i32) {
+        if !cfg!(target_os = "android") {
+            return (x, y)
+        }
+        let (window_w, window_h) = (self.window_inner_size.0 as i32, self.window_inner_size.1 as i32);
+        let (game_w, game_h) = (self.unscaled_width as i32, self.unscaled_height as i32);
+        if window_w <= 0 || window_h <= 0 || game_w <= 0 || game_h <= 0 {
+            return (x, y)
+        }
+        let fitted_w = window_h * game_w / game_h;
+        let (left, top, w, h) = if fitted_w < window_w {
+            ((window_w - fitted_w) / 2, 0, fitted_w, window_h)
+        } else {
+            let fitted_h = window_w * game_h / game_w;
+            (0, (window_h - fitted_h) / 2, window_w, fitted_h)
+        };
+        ((x - left) * game_w / w.max(1), (y - top) * game_h / h.max(1))
     }
 
     // Gets the mouse position in room coordinates

@@ -66,16 +66,42 @@ pub struct PESection {
     pub disk_address: u32,
 }
 
-pub fn from_exe<I, F>(mut exe: I, logger: Option<F>, strict: bool, multithread: bool) -> Result<GameAssets, ReaderError>
+/// What the readers need from an exe's PE header.
+struct PEHeader {
+    sections: Vec<PESection>,
+    /// The unpacked size and the packed data's position on disk, if the exe is packed with UPX
+    upx_data: Option<(u32, u32)>,
+    /// Position of the .rsrc section on disk
+    rsrc_location: Option<u32>,
+}
+
+/// What a game list needs to know about an exe, found without loading the game.
+pub struct ExeInfo {
+    /// Whether `from_exe` recognises the format of the game data (it can still fail later if the data is broken)
+    pub is_game: bool,
+    /// The exe's icons, rebuilt as an .ico file, if it has any
+    pub icon: Option<Vec<u8>>,
+}
+
+/// Finds out quickly whether `from_exe` could read this exe, and gets its icon.
+/// Only a few small parts of the data are read: nothing is decrypted, and only a UPX-packed runner is unpacked.
+/// The data isn't changed; it's only mutable because the checks are shared with `from_exe`.
+pub fn inspect_exe(exe: &mut [u8]) -> ExeInfo {
+    let mut exe = io::Cursor::new(exe);
+    let header = match read_pe_header(&mut exe, None::<fn(&str)>) {
+        Ok(header) => header,
+        Err(_) => return ExeInfo { is_game: false, icon: None },
+    };
+    let icon = read_icon(&mut exe, &header);
+    // from_exe gives up if it can't read the icons, so a game needs them to be readable too
+    let is_game = icon.is_ok() && gamedata::identify(&mut exe, header.upx_data).unwrap_or(false);
+    ExeInfo { is_game, icon: icon.ok().flatten() }
+}
+
+fn read_pe_header<F>(exe: &mut io::Cursor<&mut [u8]>, logger: Option<F>) -> Result<PEHeader, ReaderError>
 where
     F: Copy + Fn(&str),
-    I: AsRef<[u8]> + AsMut<[u8]>,
 {
-    let exe = exe.as_mut();
-
-    // comfy wrapper for byteorder I/O
-    let mut exe = io::Cursor::new(exe);
-
     // verify executable header
     // Windows EXE must always start with "MZ"
     if exe.get_ref().get(0..2).unwrap_or(b"XX") != b"MZ" {
@@ -137,17 +163,6 @@ where
         sections.push(PESection { virtual_size, virtual_address, disk_size, disk_address })
     }
 
-    let ico_file_raw = rsrc_location
-        .map(|x| {
-            let temp_pos = exe.position();
-            exe.set_position(u64::from(x));
-            let ico = rsrc::find_icons(&mut exe, &sections);
-            exe.set_position(temp_pos);
-            ico
-        })
-        .transpose()?
-        .flatten();
-
     // Decide if UPX is in use based on PE section names
     // This is None if there is no UPX, obviously, otherwise it's (max_size, offset_on_disk)
     let upx_data: Option<(u32, u32)> = match upx0_virtual_len {
@@ -155,8 +170,38 @@ where
         None => None,
     };
 
+    Ok(PEHeader { sections, upx_data, rsrc_location })
+}
+
+/// The icon group used for the window icon, as an .ico file (see `rsrc::find_icons`)
+fn read_icon(exe: &mut io::Cursor<&mut [u8]>, header: &PEHeader) -> io::Result<Option<Vec<u8>>> {
+    match header.rsrc_location {
+        Some(location) => {
+            let temp_pos = exe.position();
+            exe.set_position(u64::from(location));
+            let ico = rsrc::find_icons(exe, &header.sections);
+            exe.set_position(temp_pos);
+            ico
+        },
+        None => Ok(None),
+    }
+}
+
+pub fn from_exe<I, F>(mut exe: I, logger: Option<F>, strict: bool, multithread: bool) -> Result<GameAssets, ReaderError>
+where
+    F: Copy + Fn(&str),
+    I: AsRef<[u8]> + AsMut<[u8]>,
+{
+    let exe = exe.as_mut();
+
+    // comfy wrapper for byteorder I/O
+    let mut exe = io::Cursor::new(exe);
+
+    let header = read_pe_header(&mut exe, logger)?;
+    let ico_file_raw = read_icon(&mut exe, &header)?;
+
     // Identify the game version in use and locate the gamedata header
-    let game_ver = gamedata::find(&mut exe, logger, upx_data)?;
+    let game_ver = gamedata::find(&mut exe, logger, header.upx_data)?;
 
     // little helper thing
     macro_rules! assert_ver {
@@ -753,4 +798,50 @@ where
         game_id,
         guid,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_rejects_what_isnt_an_exe() {
+        assert!(!inspect_exe(&mut []).is_game);
+        assert!(!inspect_exe(&mut b"MZ, but nothing else".to_vec()).is_game);
+        // A PE header with no sections and nothing after it
+        let mut exe = vec![0u8; 0x100];
+        exe[0..2].copy_from_slice(b"MZ");
+        exe[0x3C] = 0x40;
+        exe[0x40..0x46].copy_from_slice(b"PE\0\0\x4C\x01");
+        let info = inspect_exe(&mut exe);
+        assert!(!info.is_game);
+        assert!(info.icon.is_none());
+    }
+
+    /// `GM8_TEST_GAMES` and `GM8_TEST_NOT_GAMES` can list exe files, separated by `;`, that must or must not be
+    /// games. `inspect_exe` must agree with `from_exe`, find an icon in every game, and leave the data unchanged.
+    #[test]
+    fn inspect_agrees_with_from_exe() {
+        for (variable, expected) in [("GM8_TEST_GAMES", true), ("GM8_TEST_NOT_GAMES", false)] {
+            let Ok(paths) = std::env::var(variable) else { continue };
+            for path in paths.split(';').filter(|p| !p.is_empty()) {
+                let mut data = std::fs::read(path).unwrap();
+                let original = data.clone();
+                let start = std::time::Instant::now();
+                let info = inspect_exe(&mut data);
+                let took = start.elapsed();
+                let icon_len = info.icon.as_ref().map_or(0, Vec::len);
+                println!("{}: game {}, icon {} bytes, {:?}", path, info.is_game, icon_len, took);
+                assert!(data == original, "inspect_exe changed {}", path);
+                assert_eq!(info.is_game, expected, "{}", path);
+                assert_eq!(from_exe(&mut data, None::<fn(&str)>, false, false).is_ok(), expected, "{}", path);
+                if expected {
+                    let icon = info.icon.expect("a game without an icon");
+                    // .ico header: reserved 0, type 1 (icon), then the number of images
+                    assert_eq!(&icon[0..4], &[0, 0, 1, 0]);
+                    assert!(u16::from_le_bytes([icon[4], icon[5]]) > 0);
+                }
+            }
+        }
+    }
 }

@@ -38,7 +38,7 @@ in float fog_z;
 out vec4 out_colour;
 
 void main() {
-    vec2 tex_size = textureSize(tex, 0);
+    vec2 tex_size = vec2(textureSize(tex, 0));
     vec2 sprite_coord;
     vec4 tex_col;
     // get colour from texture
@@ -75,11 +75,11 @@ void main() {
     vec4 colour = tex_col * frag_blend * frag_blend_flat;
     // apply fog
     if (fog_enabled) {
-        float f = clamp((fog_end - fog_z) / (fog_end - fog_begin), 0, 1);
+        float f = clamp((fog_end - fog_z) / (fog_end - fog_begin), 0.0, 1.0);
         colour.rgb = mix(fog_colour.rgb, colour.rgb, f);
     }
     // alpha test
-    if (alpha_test && colour.a <= 0) {
+    if (alpha_test && colour.a <= 0.0) {
         // discarding is bad for performance but blend modes make this a necessity
         discard;
     }

@@ -68,7 +68,7 @@ void main() {
                     ray = world_pos.xyz - ray;
                     float dist = length(ray);
                     if (dist < lights[i].range) {
-                        this_light_col /= 1 + (4 / lights[i].range) * dist;
+                        this_light_col /= 1.0 + (4.0 / lights[i].range) * dist;
                     } else {
                         this_light_col = vec3(0.0);
                     }
@@ -86,4 +86,6 @@ void main() {
     }
     gl_Position = viewproj * world_pos;
     fog_z = gl_Position.z;
+    // Point size is undefined on OpenGL ES unless written (desktop GL ignores this by default)
+    gl_PointSize = 1.0;
 }

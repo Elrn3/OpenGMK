@@ -10,6 +10,8 @@ static OPENGL_EXTENSIONS: &[&str] = &[];
 
 fn main() -> Result<(), Box<dyn Error>> {
     let out = env::var("OUT_DIR")?;
+    // The OS being built for. `cfg!(target_os)` here would be the OS this build script runs on.
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
     // that one giant macro in kernel.rs
     let aa_macro_path = &Path::new(&out).join("_apply_args.macro.rs");
@@ -46,7 +48,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .write_bindings(StructGenerator, &mut bindings)?;
 
     // WGL (Windows OpenGL) Bindings
-    if cfg!(target_os = "windows") {
+    if target_os == "windows" {
         let mut file = File::create(&Path::new(&out).join("wgl_bindings.rs"))?;
         Registry::new(Api::Wgl, (1, 0), Profile::Core, Fallbacks::All, [
             "WGL_ARB_create_context",
@@ -58,13 +60,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     // GLX (OpenGL Extension for X) Bindings
-    if cfg!(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-    )) {
+    if matches!(target_os.as_str(), "linux" | "dragonfly" | "freebsd" | "netbsd" | "openbsd") {
         let mut file = File::create(&Path::new(&out).join("glx_bindings.rs"))?;
         Registry::new(Api::Glx, (1, 4), Profile::Core, Fallbacks::All, [
             "GLX_ARB_create_context",
@@ -74,9 +70,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         .write_bindings(StructGenerator, &mut file)?;
     }
 
-    // Windows-specific resources
+    // Windows-specific resources (compiling them needs a Windows host)
     #[cfg(target_os = "windows")]
-    {
+    if target_os == "windows" {
         // This code reduces size of the manifest resource. Some important notes about:
         // * Last char trickery is necessary to prevent gluing attributes.
         // * Windows XML parser doesn't understand LF line endings in manifests.

@@ -1,11 +1,11 @@
 pub mod dll;
 mod dummy;
+mod emulated;
 pub mod win32;
 mod wow64;
 
 use crate::{gml, gml::Function, types::ID};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86")))]
 use dummy as native;
@@ -48,15 +48,37 @@ impl ExternalManager {
     pub fn new(dummy_audio: bool) -> Self {
         Self {
             externals: Vec::new(),
-            dummy_audio,
+            // Windows audio DLLs can't run on Android, so they always get silent stand-ins there (for now)
+            dummy_audio: dummy_audio
+                || cfg!(target_os = "android")
+                || crate::devtest::dummy_dlls()
+                || crate::devtest::dummy_audio(),
             native_manager: native::NativeManager::new(),
             ipc_manager: ipc::IpcManager::new(),
         }
     }
 
     fn make_call(&mut self, signature: &dll::ExternalSignature) -> Result<Call, String> {
+        // Platforms without Windows DLL support use native re-implementations where we have them.
+        if !cfg!(windows) || crate::devtest::emulate() {
+            if let Some(function) = emulated::lookup(&signature.dll, &signature.symbol) {
+                if crate::devtest::config().is_some() {
+                    eprintln!("[devtest] external_define {} :: {} => emulated", signature.dll, signature.symbol);
+                }
+                return Ok(Call::Emulated(function))
+            }
+        }
         if let Some(dummy) = self.should_dummy(&signature) {
             return Ok(Call::Dummy(dummy))
+        }
+        if cfg!(target_os = "android") {
+            // Windows DLLs can't be loaded on Android. Functions we don't re-implement do nothing,
+            // which is what most helper DLLs (memory cleaners, window tweaks, etc.) can get away with.
+            eprintln!("DLL function not available on Android, ignoring: {} :: {}", signature.dll, signature.symbol);
+            return Ok(Call::Dummy(match signature.type_return {
+                dll::ValueType::Str => gml::Value::Str("".into()),
+                dll::ValueType::Real => gml::Value::Real(0.into()),
+            }))
         }
         if cfg!(all(target_os = "windows", target_arch = "x86")) {
             Ok(Call::Native(self.native_manager.define(&signature)?))
@@ -125,7 +147,7 @@ impl ExternalManager {
     fn should_dummy(&self, signature: &dll::ExternalSignature) -> Option<gml::Value> {
         let dll = &signature.dll;
         let sym = &signature.symbol;
-        let dll = Path::new(dll).file_name().and_then(|oss| oss.to_str()).unwrap_or(dll);
+        let dll = emulated::dll_file_name(dll);
 
         let mut dummy = None;
         if self.dummy_audio {
@@ -156,6 +178,25 @@ impl ExternalManager {
             // TODO: don't
             // ^ floogle's original comment, whatever it may mean
             // ^ viri's original comment, made without consulting floogle
+            dummy = Some(gml::Value::Real(0.into()));
+        }
+
+        if crate::devtest::config().is_some() {
+            let ty = |t: &dll::ValueType| match t {
+                dll::ValueType::Real => "real",
+                dll::ValueType::Str => "string",
+            };
+            eprintln!(
+                "[devtest] external_define {} :: {}({}) -> {} [{:?}] => {}",
+                dll,
+                sym,
+                signature.type_args.iter().map(ty).collect::<Vec<_>>().join(", "),
+                ty(&signature.type_return),
+                signature.call_conv,
+                if dummy.is_some() { "dummy" } else if crate::devtest::dummy_dlls() { "dummy(forced)" } else { "real" }
+            );
+        }
+        if dummy.is_none() && crate::devtest::dummy_dlls() {
             dummy = Some(gml::Value::Real(0.into()));
         }
 

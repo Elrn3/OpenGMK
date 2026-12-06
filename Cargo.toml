@@ -9,6 +9,13 @@ members = [
     "gm8exe",
 ]
 
+# gm8player: local forks of the window and audio libraries, with Android support added
+[patch."https://github.com/viriuwu/ramen"]
+ramen = { path = "../forks/ramen" }
+
+[patch."https://github.com/Adamcake/udon"]
+udon = { path = "../forks/udon" }
+
 [profile.release]
 codegen-units = 1
 opt-level = 3

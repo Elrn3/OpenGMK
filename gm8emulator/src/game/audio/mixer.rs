@@ -14,6 +14,9 @@ pub struct Mixer {
     sample_rate: SampleRate,
     sources: Vec<(Box<dyn Source + Send + 'static>, Arc<SoundParams>, i32)>,
     exclusive_source: Option<(Box<dyn Source + Send + 'static>, i32)>,
+    /// Sounds played for DLL re-implementations (supersound.dll). GM's sound functions and the global volume
+    /// don't touch them. They must already be at the mixer's sample rate and channel count.
+    external: Vec<(Box<dyn Source + Send + 'static>, u64)>,
     global_volume: Arc<AtomicU32>,
     input_buffer: Vec<Sample>,
     receiver: Receiver<Command>,
@@ -24,10 +27,13 @@ enum Command {
     AddExclusive { source: Box<dyn Source + Send + 'static>, id: i32 },
     Stop(i32),
     StopAll,
+    AddExternal { source: Box<dyn Source + Send + 'static>, id: u64 },
+    StopExternal(u64),
 }
 
 /// Returned from Mixer::new(), and permanently associated with the Mixer created alongside it.
 /// Used for dynamically adding sounds to the Mixer with `handle.add()`
+#[derive(Clone)]
 pub struct MixerHandle(Sender<Command>);
 
 /// Error type for Mixer calls
@@ -47,6 +53,7 @@ impl Mixer {
                 sample_rate,
                 sources: Vec::with_capacity(INIT_CAPACITY),
                 exclusive_source: None,
+                external: Vec::new(),
                 global_volume,
                 input_buffer: Vec::new(),
                 receiver,
@@ -75,6 +82,8 @@ impl Source for Mixer {
                     self.sources.clear();
                     self.exclusive_source = None;
                 },
+                Command::AddExternal { source, id } => self.external.push((source, id)),
+                Command::StopExternal(id) => self.external.retain(|(_, x)| *x != id),
             }
         }
 
@@ -103,6 +112,16 @@ impl Source for Mixer {
             count == input_buffer.len()
         });
 
+        RetainMut::retain_mut(&mut self.external, |(source, _)| {
+            let count = source.write_samples(input_buffer);
+
+            for (in_sample, out_sample) in input_buffer.iter().take(count).copied().zip(buffer.iter_mut()) {
+                *out_sample += in_sample;
+            }
+
+            count == input_buffer.len()
+        });
+
         buffer.len()
     }
 
@@ -115,7 +134,8 @@ impl Source for Mixer {
     }
 
     fn reset(&mut self) {
-        self.sources.clear()
+        self.sources.clear();
+        self.external.clear();
     }
 }
 
@@ -137,9 +157,20 @@ impl MixerHandle {
         self.0.send(Command::Stop(id)).map_err(|_| Error::SendError)
     }
 
-    /// Stops all sounds
+    /// Stops all sounds (except external ones)
     pub fn stop_all(&self) -> Result<(), Error> {
         self.0.send(Command::StopAll).map_err(|_| Error::SendError)
+    }
+
+    /// Adds an external sound (see `Mixer::external`)
+    pub fn add_external(&self, source: impl Source + Send + 'static, id: u64) -> Result<(), Error> {
+        let command = Command::AddExternal { source: Box::new(source), id };
+        self.0.send(command).map_err(|_| Error::SendError)
+    }
+
+    /// Stops an external sound
+    pub fn stop_external(&self, id: u64) -> Result<(), Error> {
+        self.0.send(Command::StopExternal(id)).map_err(|_| Error::SendError)
     }
 }
 

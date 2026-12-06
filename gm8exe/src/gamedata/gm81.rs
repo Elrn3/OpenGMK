@@ -15,12 +15,28 @@ pub fn check<F>(exe: &mut io::Cursor<&mut [u8]>, logger: Option<F>) -> io::Resul
 where
     F: Copy + Fn(&str),
 {
+    match locate(exe, logger)? {
+        Some(xor_method) => {
+            decrypt(exe, logger, xor_method)?;
+            exe.seek(SeekFrom::Current(20))?;
+            Ok(true)
+        },
+        None => Ok(false),
+    }
+}
+
+/// The part of `check` that only reads: if this is a standard gm8.1 game, returns how its data is encrypted,
+/// with the cursor where `decrypt` starts.
+pub fn locate<F>(exe: &mut io::Cursor<&mut [u8]>, logger: Option<F>) -> io::Result<Option<XorMethod>>
+where
+    F: Copy + Fn(&str),
+{
     log!(logger, "Checking for standard GM8.1 format");
 
     // Verify size is large enough to do the following checks - otherwise it can't be this format
     if exe.get_ref().len() < 0x226D8A {
         log!(logger, "File too short for this format (0x{:X} bytes)", exe.get_ref().len());
-        return Ok(false)
+        return Ok(None)
     }
 
     // Check for the standard 8.1 loading sequence
@@ -73,7 +89,7 @@ where
                 let found_header = seek_value(exe, n)?.is_some();
                 if !found_header {
                     log!(logger, "Didn't find GM81 magic value (0x{:X}) before EOF, so giving up", n);
-                    return Ok(false)
+                    return Ok(None)
                 }
             },
             None => {
@@ -81,11 +97,9 @@ where
             },
         }
 
-        decrypt(exe, logger, xor_method)?;
-        exe.seek(SeekFrom::Current(20))?;
-        Ok(true)
+        Ok(Some(xor_method))
     } else {
-        Ok(false)
+        Ok(None)
     }
 }
 
@@ -95,16 +109,24 @@ pub fn check_lazy<F>(exe: &mut io::Cursor<&mut [u8]>, logger: Option<F>) -> io::
 where
     F: Copy + Fn(&str),
 {
-    log!(logger, "Searching for default GM8.1 data header");
-    exe.set_position(3800004);
-    let found_header = seek_value(exe, 0xF7140067)?.is_some();
-    if found_header {
+    if locate_lazy(exe, logger)? {
         decrypt(exe, logger, XorMethod::Normal)?;
         exe.seek(SeekFrom::Current(20))?;
         Ok(true)
     } else {
         Ok(false)
     }
+}
+
+/// The part of `check_lazy` that only reads: whether the default header is there, with the cursor where `decrypt`
+/// starts if it is.
+pub fn locate_lazy<F>(exe: &mut io::Cursor<&mut [u8]>, logger: Option<F>) -> io::Result<bool>
+where
+    F: Copy + Fn(&str),
+{
+    log!(logger, "Searching for default GM8.1 data header");
+    exe.set_position(3800004);
+    Ok(seek_value(exe, 0xF7140067)?.is_some())
 }
 
 /// Seeks for a GM81-style magic value from its current position.

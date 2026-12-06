@@ -1,5 +1,8 @@
+mod dll_audio;
+pub mod gmfmod;
 mod mixer;
 mod mp3;
+pub mod supersound;
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -57,6 +60,10 @@ pub struct AudioManager {
     end_times: HashMap<i32, Option<u128>>,
     multimedia_end: Option<(i32, Option<u128>)>,
     audio_recorder: Option<Child>,
+    /// supersound.dll re-implementation (its sounds aren't affected by GM's sound functions)
+    pub supersound: supersound::SuperSound,
+    /// GMFMODSimple.dll re-implementation (the same goes for its sounds)
+    pub gmfmod: gmfmod::GmFmod,
 }
 
 pub struct InterprocessSource {
@@ -92,12 +99,15 @@ impl Source for InterprocessSource {
 impl AudioManager {
     pub fn new(do_output: bool, capture_audio: bool) -> Self {
         // TODO: not all these unwraps
-        let session = Session::new(Api::SoundIo).unwrap();
+        let api = if cfg!(target_os = "android") { Api::AAudio } else { Api::SoundIo };
+        let session = Session::new(api).unwrap();
         let device = session.default_output_device().unwrap();
         let sample_rate = device.sample_rate();
         let channel_count = device.channel_count();
         let global_volume = Arc::new(AtomicU32::from(1.0f32.to_bits()));
         let (mixer, mixer_handle) = Mixer::new(sample_rate, channel_count, global_volume.clone());
+        let supersound = supersound::SuperSound::new(mixer_handle.clone(), sample_rate, channel_count, do_output);
+        let gmfmod = gmfmod::GmFmod::new(mixer_handle.clone(), sample_rate, channel_count, do_output);
         let (sample_sender, sample_receiver) = mpsc::channel();
 
         let interprocess_source = InterprocessSource::new(sample_receiver, channel_count, sample_rate);
@@ -139,12 +149,17 @@ impl AudioManager {
                 end_times: HashMap::new(),
                 multimedia_end: None,
                 audio_recorder: audio_recorder,
+                supersound,
+                gmfmod,
             };
         } else {
             std::thread::spawn(move || {
                 let stream = session.open_output_stream(device).unwrap();
 
-                stream.play(mixer).unwrap();
+                match crate::devtest::audio_dump_path() {
+                    Some(path) => stream.play(crate::devtest::AudioDump::new(mixer, &path)).unwrap(),
+                    None => stream.play(mixer).unwrap(),
+                }
             });
 
             Self {
@@ -158,6 +173,8 @@ impl AudioManager {
                 end_times: HashMap::new(),
                 multimedia_end: None,
                 audio_recorder: audio_recorder,
+                supersound,
+                gmfmod,
             }
         }
     }
