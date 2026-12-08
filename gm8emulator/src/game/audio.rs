@@ -1,5 +1,9 @@
+mod adpcm;
+pub mod bgm;
 mod dll_audio;
+pub use dll_audio::find_file;
 pub mod gmfmod;
+mod gsm610;
 mod mixer;
 mod mp3;
 pub mod supersound;
@@ -64,6 +68,8 @@ pub struct AudioManager {
     pub supersound: supersound::SuperSound,
     /// GMFMODSimple.dll re-implementation (the same goes for its sounds)
     pub gmfmod: gmfmod::GmFmod,
+    /// bGM.exe re-implementation (the same goes for its sounds)
+    pub bgm: bgm::Bgm,
 }
 
 pub struct InterprocessSource {
@@ -108,6 +114,7 @@ impl AudioManager {
         let (mixer, mixer_handle) = Mixer::new(sample_rate, channel_count, global_volume.clone());
         let supersound = supersound::SuperSound::new(mixer_handle.clone(), sample_rate, channel_count, do_output);
         let gmfmod = gmfmod::GmFmod::new(mixer_handle.clone(), sample_rate, channel_count, do_output);
+        let bgm = bgm::Bgm::new(mixer_handle.clone(), sample_rate, channel_count, do_output);
         let (sample_sender, sample_receiver) = mpsc::channel();
 
         let interprocess_source = InterprocessSource::new(sample_receiver, channel_count, sample_rate);
@@ -151,6 +158,7 @@ impl AudioManager {
                 audio_recorder: audio_recorder,
                 supersound,
                 gmfmod,
+                bgm,
             };
         } else {
             std::thread::spawn(move || {
@@ -175,6 +183,7 @@ impl AudioManager {
                 audio_recorder: audio_recorder,
                 supersound,
                 gmfmod,
+                bgm,
             }
         }
     }
@@ -219,7 +228,8 @@ impl AudioManager {
         use_3d: bool,
         exclusive: bool,
     ) -> Option<WavHandle> {
-        WavPlayer::new(file)
+        // Windows also plays ADPCM and GSM WAV files, so those are decoded to PCM first (local change, see adpcm.rs)
+        WavPlayer::new(adpcm::to_pcm_wav(&file).map(Vec::into_boxed_slice).unwrap_or(file))
             .map(|player| WavHandle {
                 player,
                 params: Arc::new(SoundParams { volume: AtomicU32::new(make_volume(volume).to_bits()) }),

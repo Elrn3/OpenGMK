@@ -167,7 +167,9 @@ impl SuperSound {
 
     pub fn load(&mut self, path: &str, stream: bool) -> String {
         // The real DLL only reads OGG and WAV
-        let data = read_file(path).and_then(SoundData::new).filter(|d| !matches!(d, SoundData::Mp3(_)));
+        let data = read_file(path)
+            .and_then(SoundData::new)
+            .filter(|d| !matches!(d, SoundData::Mp3(_) | SoundData::Midi(_)));
         let Some(data) = data else {
             eprintln!("supersound: couldn't load {}", path);
             return "No".into()

@@ -5,7 +5,8 @@
 use crate::{
     action, asset,
     game::{
-        draw, external, gm_save::GMSave, model, particle, pathfinding, platform, replay, surface::Surface,
+        dialogs::{self, Dialog},
+        draw, external, gm_save::GMSave, model, particle, pathfinding, platform, registry, replay, surface::Surface,
         transition::UserTransition, view::View, Game, GameClock, GetAsset, PlayType, SceneChange, Version,
     },
     gml::{
@@ -29,6 +30,20 @@ use std::{
     process::Command,
 };
 
+/// For a GM8 function that OpenGMK doesn't have yet: logs a warning (once per function) and does nothing, so the game
+/// goes on instead of crashing. Local change, not upstream.
+fn not_implemented(name: &'static str) -> gml::Result<Value> {
+    static WARNED: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if WARNED.lock().map_or(false, |mut warned| warned.insert(name)) {
+        eprintln!("WARNING: {} isn't implemented, so calls to it do nothing", name);
+    }
+    Ok(Default::default())
+}
+
+// string reads the argument as UTF-8. Functions that take file names read them as bytes and decode them with
+// Game::decode_str instead, in the game's own encoding like upstream's file_exists does, so that Japanese file names
+// work (local change)
 macro_rules! _arg_into {
     (any, $v: expr) => {{ Ok($v.clone()) }};
     (bool, $v: expr) => {{ Ok($v.is_truthy()) }};
@@ -141,46 +156,46 @@ impl Game {
 
     pub fn display_set_size(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function display_set_size")
+        not_implemented("display_set_size")
     }
 
     pub fn display_set_colordepth(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function display_set_colordepth")
+        not_implemented("display_set_colordepth")
     }
 
     pub fn display_set_frequency(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function display_set_frequency")
+        not_implemented("display_set_frequency")
     }
 
     pub fn display_set_all(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function display_set_all")
+        not_implemented("display_set_all")
     }
 
     pub fn display_test_all(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function display_test_all")
+        not_implemented("display_test_all")
     }
 
     pub fn display_reset(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        unimplemented!("Called unimplemented kernel function display_reset")
+        not_implemented("display_reset")
     }
 
     pub fn display_mouse_get_x(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function display_mouse_get_x")
+        not_implemented("display_mouse_get_x")
     }
 
     pub fn display_mouse_get_y(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function display_mouse_get_y")
+        not_implemented("display_mouse_get_y")
     }
 
     pub fn display_mouse_set(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function display_mouse_set")
+        not_implemented("display_mouse_set")
     }
 
     pub fn window_set_visible(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -243,12 +258,12 @@ impl Game {
 
     pub fn window_set_stayontop(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function window_set_stayontop")
+        not_implemented("window_set_stayontop")
     }
 
     pub fn window_get_stayontop(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function window_get_stayontop")
+        not_implemented("window_get_stayontop")
     }
 
     pub fn window_set_sizeable(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -268,7 +283,8 @@ impl Game {
     }
 
     pub fn window_set_caption(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let caption = expect_args!(args, [string])?;
+        let caption = expect_args!(args, [bytes])?;
+        let caption = self.decode_str(caption.as_ref());
         if self.play_type == PlayType::Record {
             self.window.set_title(caption.as_ref());
         }
@@ -352,7 +368,7 @@ impl Game {
 
     pub fn window_set_rectangle(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function window_set_rectangle")
+        not_implemented("window_set_rectangle")
     }
 
     pub fn window_center(&mut self, _args: &[Value]) -> gml::Result<Value> {
@@ -362,7 +378,7 @@ impl Game {
 
     pub fn window_default(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function window_default")
+        not_implemented("window_default")
     }
 
     pub fn window_get_x(&self, args: &[Value]) -> gml::Result<Value> {
@@ -390,7 +406,7 @@ impl Game {
         // unscaled_width and unscaled_height will need to be separated into framebuffer size
         // and window region size for this to work
         // probably keep the framebuffer size on the renderer and make a getter?
-        unimplemented!("Called unimplemented kernel function window_set_region_size")
+        not_implemented("window_set_region_size")
     }
 
     pub fn window_get_region_width(&self, args: &[Value]) -> gml::Result<Value> {
@@ -448,37 +464,37 @@ impl Game {
 
     pub fn window_mouse_set(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function window_mouse_set")
+        not_implemented("window_mouse_set")
     }
 
     pub fn window_view_mouse_get_x(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function window_view_mouse_get_x")
+        not_implemented("window_view_mouse_get_x")
     }
 
     pub fn window_view_mouse_get_y(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function window_view_mouse_get_y")
+        not_implemented("window_view_mouse_get_y")
     }
 
     pub fn window_view_mouse_set(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function window_view_mouse_set")
+        not_implemented("window_view_mouse_set")
     }
 
     pub fn window_views_mouse_get_x(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function window_views_mouse_get_x")
+        not_implemented("window_views_mouse_get_x")
     }
 
     pub fn window_views_mouse_get_y(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function window_views_mouse_get_y")
+        not_implemented("window_views_mouse_get_y")
     }
 
     pub fn window_views_mouse_set(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function window_views_mouse_set")
+        not_implemented("window_views_mouse_set")
     }
 
     pub fn set_synchronization(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -519,7 +535,8 @@ impl Game {
     }
 
     pub fn screen_save(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let fname = expect_args!(args, [string])?;
+        let fname = expect_args!(args, [bytes])?;
+        let fname = self.decode_str(fname.as_ref());
         self.renderer.flush_queue();
         let (width, height) = (self.unscaled_width, self.unscaled_height);
         let rgba = self.renderer.get_pixels(0, 0, width as _, height as _);
@@ -532,7 +549,8 @@ impl Game {
     }
 
     pub fn screen_save_part(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (fname, x, y, w, h) = expect_args!(args, [string, int, int, int, int])?;
+        let (fname, x, y, w, h) = expect_args!(args, [bytes, int, int, int, int])?;
+        let fname = self.decode_str(fname.as_ref());
         let x = x.max(0);
         let y = y.max(0);
         let w = w.min(self.unscaled_width as i32 - x);
@@ -2083,7 +2101,7 @@ impl Game {
 
     pub fn tile_find(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function tile_find")
+        not_implemented("tile_find")
     }
 
     pub fn tile_exists(&self, args: &[Value]) -> gml::Result<Value> {
@@ -2103,7 +2121,7 @@ impl Game {
 
     pub fn tile_delete_at(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function tile_delete_at")
+        not_implemented("tile_delete_at")
     }
 
     pub fn tile_layer_hide(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -2434,7 +2452,8 @@ impl Game {
     }
 
     pub fn surface_save(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (surf_id, fname) = expect_args!(args, [int, string])?;
+        let (surf_id, fname) = expect_args!(args, [int, bytes])?;
+        let fname = self.decode_str(fname.as_ref());
         if Some(surf_id) == self.surface_target {
             self.renderer.flush_queue();
         }
@@ -2452,7 +2471,8 @@ impl Game {
     }
 
     pub fn surface_save_part(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (surf_id, fname, x, y, w, h) = expect_args!(args, [int, string, int, int, int, int])?;
+        let (surf_id, fname, x, y, w, h) = expect_args!(args, [int, bytes, int, int, int, int])?;
+        let fname = self.decode_str(fname.as_ref());
         if Some(surf_id) == self.surface_target {
             self.renderer.flush_queue();
         }
@@ -3093,37 +3113,37 @@ impl Game {
 
     pub fn action_splash_text(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function action_splash_text")
+        not_implemented("action_splash_text")
     }
 
     pub fn action_splash_image(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function action_splash_image")
+        not_implemented("action_splash_image")
     }
 
     pub fn action_splash_web(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function action_splash_web")
+        not_implemented("action_splash_web")
     }
 
     pub fn action_splash_settings(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 5
-        unimplemented!("Called unimplemented kernel function action_splash_settings")
+        not_implemented("action_splash_settings")
     }
 
     pub fn action_replace_sprite(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function action_replace_sprite")
+        not_implemented("action_replace_sprite")
     }
 
     pub fn action_replace_sound(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function action_replace_sound")
+        not_implemented("action_replace_sound")
     }
 
     pub fn action_replace_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function action_replace_background")
+        not_implemented("action_replace_background")
     }
 
     pub fn action_if_empty(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -3307,7 +3327,7 @@ impl Game {
 
     pub fn action_highscore_show(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 5
-        unimplemented!("Called unimplemented kernel function action_highscore_show")
+        not_implemented("action_highscore_show")
     }
 
     pub fn action_set_life(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -3628,7 +3648,7 @@ impl Game {
 
     pub fn action_webpage(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function action_webpage")
+        not_implemented("action_webpage")
     }
 
     pub fn action_draw_sprite(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -4899,7 +4919,7 @@ impl Game {
 
     pub fn mp_linear_path_object(&mut self, _context: &mut Context, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 5
-        unimplemented!("Called unimplemented kernel function mp_linear_path_object")
+        not_implemented("mp_linear_path_object")
     }
 
     pub fn mp_potential_settings(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -4934,7 +4954,7 @@ impl Game {
 
     pub fn mp_potential_path(&mut self, _context: &mut Context, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 6
-        unimplemented!("Called unimplemented kernel function mp_potential_path")
+        not_implemented("mp_potential_path")
     }
 
     pub fn mp_potential_step_object(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -4956,7 +4976,7 @@ impl Game {
 
     pub fn mp_potential_path_object(&mut self, _context: &mut Context, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 6
-        unimplemented!("Called unimplemented kernel function mp_potential_path_object")
+        not_implemented("mp_potential_path_object")
     }
 
     pub fn mp_grid_create(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -5091,12 +5111,12 @@ impl Game {
 
     pub fn mp_grid_add_instances(&mut self, _context: &mut Context, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function mp_grid_add_instances")
+        not_implemented("mp_grid_add_instances")
     }
 
     pub fn mp_grid_path(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 7
-        unimplemented!("Called unimplemented kernel function mp_grid_path")
+        not_implemented("mp_grid_path")
     }
 
     pub fn mp_grid_draw(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -5522,7 +5542,7 @@ impl Game {
 
     pub fn position_change(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function position_change")
+        not_implemented("position_change")
     }
 
     pub fn instance_deactivate_all(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -5763,13 +5783,15 @@ impl Game {
     }
 
     pub fn game_load(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let fname = expect_args!(args, [string])?;
+        let fname = expect_args!(args, [bytes])?;
+        let fname = self.decode_str(fname.as_ref());
         self.scene_change = Some(SceneChange::Load(fname.into_owned().into()));
         Ok(Default::default())
     }
 
     pub fn game_save(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let fname = expect_args!(args, [string])?;
+        let fname = expect_args!(args, [bytes])?;
+        let fname = self.decode_str(fname.as_ref());
         let save = GMSave::from_game(self);
         let mut file = std::fs::File::create(file::to_path(&fname).as_ref())
             .map(std::io::BufWriter::new)
@@ -5888,7 +5910,8 @@ impl Game {
     }
 
     pub fn file_bin_open(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (filename, mode) = expect_args!(args, [string, int])?;
+        let (filename, mode) = expect_args!(args, [bytes, int])?;
+        let filename = self.decode_str(filename.as_ref());
         let mode = match mode {
             0 => file::AccessMode::Read,
             1 => file::AccessMode::Write,
@@ -5969,7 +5992,8 @@ impl Game {
     }
 
     pub fn file_text_open_read(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let filename = expect_args!(args, [string])?;
+        let filename = expect_args!(args, [bytes])?;
+        let filename = self.decode_str(filename.as_ref());
         use std::error::Error as _; // for .source() trait method
 
         match self.text_files.add_from(|| Ok(file::TextHandle::open(file::to_path(&filename).as_ref(), file::AccessMode::Read)?)) {
@@ -5986,7 +6010,8 @@ impl Game {
     }
 
     pub fn file_text_open_write(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let filename = expect_args!(args, [string])?;
+        let filename = expect_args!(args, [bytes])?;
+        let filename = self.decode_str(filename.as_ref());
         match self.text_files.add_from(|| Ok(file::TextHandle::open(file::to_path(&filename).as_ref(), file::AccessMode::Write)?)) {
             Ok(i) => Ok((i + 1).into()),
             Err(e) => Err(gml::Error::FunctionError("file_text_open_write".into(), e.to_string())),
@@ -5994,7 +6019,8 @@ impl Game {
     }
 
     pub fn file_text_open_append(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let filename = expect_args!(args, [string])?;
+        let filename = expect_args!(args, [bytes])?;
+        let filename = self.decode_str(filename.as_ref());
         match self.text_files.add_from(|| Ok(file::TextHandle::open(file::to_path(&filename).as_ref(), file::AccessMode::Special)?)) {
             Ok(i) => Ok((i + 1).into()),
             Err(e) => Err(gml::Error::FunctionError("file_text_open_append".into(), e.to_string())),
@@ -6006,10 +6032,11 @@ impl Game {
         let c = self.text_files.capacity();
 
         // flush buffer if possible
-        self.text_files
-            .get_mut(handle - 1)
-            .map_or(Err(file::Error::InvalidFile(handle)), |f| f.flush())
-            .map_err(|e| gml::Error::FunctionError("file_text_close".into(), e.to_string()))?;
+        // (Local patch for the gm8player port: only if the file is open, so that closing a file again doesn't fail
+        // here before the range check below. I Wanna Kill The Guy closes its save twice whenever it loads it.)
+        if let Some(f) = self.text_files.get_mut(handle - 1) {
+            f.flush().map_err(|e| gml::Error::FunctionError("file_text_close".into(), e.to_string()))?;
+        }
 
         // NB: Beware the short-circuit evaluation here - .remove() MUST be called!
         if self.text_files.remove(handle - 1).is_some() || (1..=c).contains(&handle) {
@@ -6093,7 +6120,8 @@ impl Game {
     }
 
     pub fn file_open_read(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let filename = expect_args!(args, [string])?;
+        let filename = expect_args!(args, [bytes])?;
+        let filename = self.decode_str(filename.as_ref());
         match file::TextHandle::open(file::to_path(&filename).as_ref(), file::AccessMode::Read) {
             Ok(f) => {
                 self.open_file.replace(f);
@@ -6109,7 +6137,8 @@ impl Game {
     }
 
     pub fn file_open_write(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let filename = expect_args!(args, [string])?;
+        let filename = expect_args!(args, [bytes])?;
+        let filename = self.decode_str(filename.as_ref());
         match file::TextHandle::open(file::to_path(&filename).as_ref(), file::AccessMode::Write) {
             Ok(f) => {
                 self.open_file.replace(f);
@@ -6123,7 +6152,8 @@ impl Game {
     }
 
     pub fn file_open_append(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let filename = expect_args!(args, [string])?;
+        let filename = expect_args!(args, [bytes])?;
+        let filename = self.decode_str(filename.as_ref());
         match file::TextHandle::open(file::to_path(&filename).as_ref(), file::AccessMode::Special) {
             Ok(f) => {
                 self.open_file.replace(f);
@@ -6219,7 +6249,8 @@ impl Game {
     }
 
     pub fn file_delete(&self, args: &[Value]) -> gml::Result<Value> {
-        let filename = expect_args!(args, [string])?;
+        let filename = expect_args!(args, [bytes])?;
+        let filename = self.decode_str(filename.as_ref());
         match file::delete(file::to_path(&filename).as_ref()) {
             Ok(()) => Ok(Default::default()),
             Err(e) => Err(gml::Error::FunctionError("file_delete".into(), e.to_string())),
@@ -6227,7 +6258,9 @@ impl Game {
     }
 
     pub fn file_rename(&self, args: &[Value]) -> gml::Result<Value> {
-        let (from, to) = expect_args!(args, [string, string])?;
+        let (from, to) = expect_args!(args, [bytes, bytes])?;
+        let from = self.decode_str(from.as_ref());
+        let to = self.decode_str(to.as_ref());
         if file::rename(file::to_path(&from).as_ref(), file::to_path(&to).as_ref()).is_err() {
             // Fail silently
             eprintln!("Warning (file_rename): could not rename {} to {}", from, to);
@@ -6236,7 +6269,9 @@ impl Game {
     }
 
     pub fn file_copy(&self, args: &[Value]) -> gml::Result<Value> {
-        let (from, to) = expect_args!(args, [string, string])?;
+        let (from, to) = expect_args!(args, [bytes, bytes])?;
+        let from = self.decode_str(from.as_ref());
+        let to = self.decode_str(to.as_ref());
         if file::copy(file::to_path(&from).as_ref(), file::to_path(&to).as_ref()).is_err() {
             // Fail silently
             eprintln!("Warning (file_copy): could not copy {} to {}", from, to);
@@ -6252,7 +6287,8 @@ impl Game {
     }
 
     pub fn directory_create(&self, args: &[Value]) -> gml::Result<Value> {
-        let path = expect_args!(args, [string])?;
+        let path = expect_args!(args, [bytes])?;
+        let path = self.decode_str(path.as_ref());
         match file::dir_create(file::to_path(&path).as_ref()) {
             Ok(()) => Ok(Default::default()),
             Err(e) => Err(gml::Error::FunctionError("directory_create".into(), e.to_string())),
@@ -6331,7 +6367,7 @@ impl Game {
 
     pub fn file_attributes(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function file_attributes")
+        not_implemented("file_attributes")
     }
 
     pub fn filename_name(args: &[Value]) -> gml::Result<Value> {
@@ -6399,7 +6435,8 @@ impl Game {
     }
 
     pub fn export_include_file_location(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (name, path) = expect_args!(args, [bytes, string])?;
+        let (name, path) = expect_args!(args, [bytes, bytes])?;
+        let path = self.decode_str(path.as_ref());
         if let Some(file) = self.included_files.iter_mut().filter(|i| name.eq_ignore_ascii_case(i.name.as_ref())).next()
         {
             let path_ref: &str = path.as_ref();
@@ -6427,12 +6464,23 @@ impl Game {
     }
 
     pub fn execute_program(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (prog, prog_args, wait) = expect_args!(args, [string, string, bool])?;
+        let (prog, prog_args, wait) = expect_args!(args, [bytes, bytes, bool])?;
+        // In the game's own encoding (local change: read as UTF-8, Japanese file names came out garbled)
+        let prog = self.decode_str(prog.as_ref()).into_owned();
+        let prog_args = self.decode_str(prog_args.as_ref()).into_owned();
+        // GM8 takes the program's path as it is, spaces and all (I wanna Classic starts "I wanna Classic.exe"), so
+        // it's quoted when it names a file (local change; otherwise it's split up like the arguments, as upstream does)
+        let program = prog.trim().trim_matches('"');
+        let command_line = if !program.is_empty() && crate::game::audio::find_file(&file::to_path(program)).is_some() {
+            format!("\"{}\" {}", program, prog_args)
+        } else {
+            format!("{} {}", prog, prog_args)
+        };
         // Rust doesn't let you execute a program with just a string, so unescape it manually
         let mut command_array = Vec::new();
         let mut buf = Some(String::new());
         let mut quote_count = 0;
-        for c in format!("{} {}", prog, prog_args).replace("\\\"", "\"\"\"").chars() {
+        for c in command_line.replace("\\\"", "\"\"\"").chars() {
             match c {
                 '"' => {
                     buf = buf.or(Some("".into()));
@@ -6462,6 +6510,15 @@ impl Game {
         if command_array.is_empty() {
             return Err(gml::Error::FunctionError("execute_program".into(), "Cannot execute an empty string".into()))
         }
+        // Programs the emulator takes the place of, such as bGM.exe (see game/programs.rs; local change)
+        if self.run_known_program(&command_array, wait) {
+            return Ok(Default::default())
+        }
+        if cfg!(target_os = "android") || crate::devtest::dummy_dlls() {
+            // Windows programs can't run on Android, and tests shouldn't run the programs that came with a game
+            eprintln!("execute_program: not running {:?} (wait: {})", command_array, wait);
+            return Ok(Default::default())
+        }
         // Actually run the program
         match Command::new(&command_array[0]).args(&command_array[1..]).spawn() {
             Ok(mut child) => {
@@ -6483,9 +6540,12 @@ impl Game {
         }
     }
 
-    pub fn execute_shell(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function execute_shell")
+    pub fn execute_shell(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (prog, prog_args) = expect_args!(args, [bytes, bytes])?;
+        let prog = self.decode_str(prog.as_ref());
+        let prog_args = self.decode_str(prog_args.as_ref());
+        eprintln!("execute_shell: not opening \"{}\" \"{}\"", prog, prog_args);
+        Ok(Default::default())
     }
 
     pub fn parameter_count(&self, args: &[Value]) -> gml::Result<Value> {
@@ -6516,59 +6576,67 @@ impl Game {
         Ok(env.as_ref().into())
     }
 
-    pub fn registry_write_string(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function registry_write_string")
+    // The registry functions keep their values in the stand-in in game/registry.rs, never in the real registry
+    // (local change, not upstream). The ones without _ext use a key of the game's own in HKEY_CURRENT_USER.
+
+    pub fn registry_write_string(&self, args: &[Value]) -> gml::Result<Value> {
+        let (name, value) = expect_args!(args, [bytes, bytes])?;
+        registry::write_string(None, &registry::game_key(self.game_id), name.as_ref(), value.as_ref());
+        Ok(Default::default())
     }
 
-    pub fn registry_write_real(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function registry_write_real")
+    pub fn registry_write_real(&self, args: &[Value]) -> gml::Result<Value> {
+        let (name, value) = expect_args!(args, [bytes, real])?;
+        registry::write_real(None, &registry::game_key(self.game_id), name.as_ref(), value.into_inner());
+        Ok(Default::default())
     }
 
-    pub fn registry_read_string(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function registry_read_string")
+    pub fn registry_read_string(&self, args: &[Value]) -> gml::Result<Value> {
+        let name = expect_args!(args, [bytes])?;
+        Ok(registry::read_string(None, &registry::game_key(self.game_id), name.as_ref()).into())
     }
 
-    pub fn registry_read_real(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function registry_read_real")
+    pub fn registry_read_real(&self, args: &[Value]) -> gml::Result<Value> {
+        let name = expect_args!(args, [bytes])?;
+        Ok(registry::read_real(None, &registry::game_key(self.game_id), name.as_ref()).into())
     }
 
-    pub fn registry_exists(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function registry_exists")
+    pub fn registry_exists(&self, args: &[Value]) -> gml::Result<Value> {
+        let name = expect_args!(args, [bytes])?;
+        Ok(registry::exists(None, &registry::game_key(self.game_id), name.as_ref()).into())
     }
 
-    pub fn registry_write_string_ext(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function registry_write_string_ext")
+    pub fn registry_write_string_ext(&self, args: &[Value]) -> gml::Result<Value> {
+        let (key, name, value) = expect_args!(args, [bytes, bytes, bytes])?;
+        registry::write_string(registry::ext_root(), key.as_ref(), name.as_ref(), value.as_ref());
+        Ok(Default::default())
     }
 
-    pub fn registry_write_real_ext(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function registry_write_real_ext")
+    pub fn registry_write_real_ext(&self, args: &[Value]) -> gml::Result<Value> {
+        let (key, name, value) = expect_args!(args, [bytes, bytes, real])?;
+        registry::write_real(registry::ext_root(), key.as_ref(), name.as_ref(), value.into_inner());
+        Ok(Default::default())
     }
 
-    pub fn registry_read_string_ext(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function registry_read_string_ext")
+    pub fn registry_read_string_ext(&self, args: &[Value]) -> gml::Result<Value> {
+        let (key, name) = expect_args!(args, [bytes, bytes])?;
+        Ok(registry::read_string(registry::ext_root(), key.as_ref(), name.as_ref()).into())
     }
 
-    pub fn registry_read_real_ext(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function registry_read_real_ext")
+    pub fn registry_read_real_ext(&self, args: &[Value]) -> gml::Result<Value> {
+        let (key, name) = expect_args!(args, [bytes, bytes])?;
+        Ok(registry::read_real(registry::ext_root(), key.as_ref(), name.as_ref()).into())
     }
 
-    pub fn registry_exists_ext(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function registry_exists_ext")
+    pub fn registry_exists_ext(&self, args: &[Value]) -> gml::Result<Value> {
+        let (key, name) = expect_args!(args, [bytes, bytes])?;
+        Ok(registry::exists(registry::ext_root(), key.as_ref(), name.as_ref()).into())
     }
 
-    pub fn registry_set_root(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function registry_set_root")
+    pub fn registry_set_root(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let root = expect_args!(args, [int])?;
+        registry::set_root(root);
+        Ok(Default::default())
     }
 
     pub fn ini_open(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -6744,336 +6812,385 @@ impl Game {
 
     pub fn splash_set_caption(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_caption")
+        not_implemented("splash_set_caption")
     }
 
     pub fn splash_set_fullscreen(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_fullscreen")
+        not_implemented("splash_set_fullscreen")
     }
 
     pub fn splash_set_border(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_border")
+        not_implemented("splash_set_border")
     }
 
     pub fn splash_set_size(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function splash_set_size")
+        not_implemented("splash_set_size")
     }
 
     pub fn splash_set_position(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function splash_set_position")
+        not_implemented("splash_set_position")
     }
 
     pub fn splash_set_adapt(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_adapt")
+        not_implemented("splash_set_adapt")
     }
 
     pub fn splash_set_top(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_top")
+        not_implemented("splash_set_top")
     }
 
     pub fn splash_set_color(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_color")
+        not_implemented("splash_set_color")
     }
 
     pub fn splash_set_main(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_main")
+        not_implemented("splash_set_main")
     }
 
     pub fn splash_set_scale(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_scale")
+        not_implemented("splash_set_scale")
     }
 
     pub fn splash_set_cursor(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_cursor")
+        not_implemented("splash_set_cursor")
     }
 
     pub fn splash_set_interrupt(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_interrupt")
+        not_implemented("splash_set_interrupt")
     }
 
     pub fn splash_set_stop_key(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_stop_key")
+        not_implemented("splash_set_stop_key")
     }
 
     pub fn splash_set_close_button(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_close_button")
+        not_implemented("splash_set_close_button")
     }
 
     pub fn splash_set_stop_mouse(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function splash_set_stop_mouse")
+        not_implemented("splash_set_stop_mouse")
     }
 
     pub fn splash_show_video(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function splash_show_video")
+        not_implemented("splash_show_video")
     }
 
     pub fn splash_show_image(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function splash_show_image")
+        not_implemented("splash_show_image")
     }
 
     pub fn splash_show_text(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function splash_show_text")
+        not_implemented("splash_show_text")
     }
 
     pub fn splash_show_web(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function splash_show_web")
+        not_implemented("splash_show_web")
     }
 
     pub fn show_image(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function show_image")
+        not_implemented("show_image")
     }
 
     pub fn show_video(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function show_video")
+        not_implemented("show_video")
     }
 
     pub fn show_text(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function show_text")
+        not_implemented("show_text")
     }
 
-    pub fn show_message(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function show_message")
+    // Pop-up boxes: local change for the gm8player port, see game/dialogs.rs. They take any value, as GM8 does.
+
+    /// The text of a pop-up box, as GM8 shows the value
+    fn dialog_text(&self, value: &Value) -> String {
+        dialogs::message_text(&self.decode_str(value.repr().as_ref()))
     }
 
-    pub fn show_question(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function show_question")
+    pub fn show_message(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let text = expect_args!(args, [any])?;
+        dialogs::ask(Dialog::Message { text: self.dialog_text(&text) });
+        Ok(Default::default())
+    }
+
+    pub fn show_question(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let text = expect_args!(args, [any])?;
+        let answer = dialogs::ask(Dialog::Question { text: self.dialog_text(&text) });
+        Ok((answer.button == 1).into())
     }
 
     pub fn show_error(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (text, _abort) = expect_args!(args, [string, bool])?;
+        let (text, _abort) = expect_args!(args, [bytes, bool])?;
+        let text = self.decode_str(text.as_ref());
         Err(gml::Error::FunctionError("show_error".into(), text.into()))
     }
 
     pub fn show_info(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function show_info")
+        not_implemented("show_info")
     }
 
     pub fn load_info(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function load_info")
+        not_implemented("load_info")
     }
 
     pub fn highscore_show(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function highscore_show")
+        not_implemented("highscore_show")
     }
 
     pub fn highscore_set_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function highscore_set_background")
+        not_implemented("highscore_set_background")
     }
 
     pub fn highscore_set_border(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function highscore_set_border")
+        not_implemented("highscore_set_border")
     }
 
     pub fn highscore_set_font(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function highscore_set_font")
+        not_implemented("highscore_set_font")
     }
 
     pub fn highscore_set_strings(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function highscore_set_strings")
+        not_implemented("highscore_set_strings")
     }
 
     pub fn highscore_set_colors(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function highscore_set_colors")
+        not_implemented("highscore_set_colors")
     }
 
     pub fn highscore_show_ext(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 7
-        unimplemented!("Called unimplemented kernel function highscore_show_ext")
+        not_implemented("highscore_show_ext")
     }
 
     pub fn highscore_clear(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function highscore_clear")
+        not_implemented("highscore_clear")
     }
 
     pub fn highscore_add(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function highscore_add")
+        not_implemented("highscore_add")
     }
 
     pub fn highscore_add_current(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function highscore_add_current")
+        not_implemented("highscore_add_current")
     }
 
     pub fn highscore_value(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function highscore_value")
+        not_implemented("highscore_value")
     }
 
     pub fn highscore_name(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function highscore_name")
+        not_implemented("highscore_name")
     }
 
     pub fn draw_highscore(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function draw_highscore")
+        not_implemented("draw_highscore")
     }
 
-    pub fn show_message_ext(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function show_message_ext")
+    pub fn show_message_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (text, button1, button2, button3) = expect_args!(args, [any, any, any, any])?;
+        let text = self.dialog_text(&text);
+        // A button whose text is empty isn't shown
+        let buttons = [button1, button2, button3].map(|button| {
+            Some(dialogs::button_label(&self.decode_str(button.repr().as_ref()))).filter(|label| !label.is_empty())
+        });
+        Ok(f64::from(dialogs::ask(Dialog::Buttons { text, buttons }).button).into())
     }
 
     pub fn message_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function message_background")
+        //not_implemented("message_background")
         // TODO
         Ok(Default::default())
     }
 
     pub fn message_button(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function message_button")
+        //not_implemented("message_button")
         // TODO
         Ok(Default::default())
     }
 
     pub fn message_alpha(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function message_alpha")
+        //not_implemented("message_alpha")
         // TODO
         Ok(Default::default())
     }
 
     pub fn message_text_font(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        //unimplemented!("Called unimplemented kernel function message_text_font")
+        //not_implemented("message_text_font")
         // TODO
         Ok(Default::default())
     }
 
     pub fn message_button_font(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        //unimplemented!("Called unimplemented kernel function message_button_font")
+        //not_implemented("message_button_font")
         // TODO
         Ok(Default::default())
     }
 
     pub fn message_input_font(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        //unimplemented!("Called unimplemented kernel function message_input_font")
+        //not_implemented("message_input_font")
         // TODO
         Ok(Default::default())
     }
 
     pub fn message_text_charset(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        //unimplemented!("Called unimplemented kernel function message_text_charset")
+        //not_implemented("message_text_charset")
         // TODO
         Ok(Default::default())
     }
 
     pub fn message_mouse_color(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function message_mouse_color")
+        //not_implemented("message_mouse_color")
         // TODO
         Ok(Default::default())
     }
 
     pub fn message_input_color(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function message_input_color")
+        //not_implemented("message_input_color")
         // TODO
         Ok(Default::default())
     }
 
     pub fn message_position(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        //unimplemented!("Called unimplemented kernel function message_position")
+        //not_implemented("message_position")
         // TODO
         Ok(Default::default())
     }
 
     pub fn message_size(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        //unimplemented!("Called unimplemented kernel function message_size")
+        //not_implemented("message_size")
         // TODO
         Ok(Default::default())
     }
 
     pub fn message_caption(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        //unimplemented!("Called unimplemented kernel function message_caption")
+        //not_implemented("message_caption")
         // TODO
         Ok(Default::default())
     }
 
     pub fn show_menu(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function show_menu")
+        not_implemented("show_menu")
     }
 
     pub fn show_menu_pos(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function show_menu_pos")
+        not_implemented("show_menu_pos")
     }
 
-    pub fn get_integer(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function get_integer")
+    pub fn get_integer(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (text, default) = expect_args!(args, [any, any])?;
+        let text = self.dialog_text(&text);
+        let default_text = self.decode_str(default.repr().as_ref()).into_owned();
+        let answer = dialogs::ask(Dialog::Input { text, default: default_text, number: true });
+        // Anything that isn't a number gives the default (0 if the default isn't a number either)
+        let default = match default {
+            Value::Real(x) => f64::from(x),
+            Value::Str(_) => 0.0,
+        };
+        let number = answer.text.trim().parse::<f64>().ok().filter(|x| x.is_finite());
+        Ok(number.unwrap_or(default).into())
     }
 
-    pub fn get_string(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function get_string")
+    pub fn get_string(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (text, default) = expect_args!(args, [any, any])?;
+        let text = self.dialog_text(&text);
+        let default = default.repr();
+        let default_text = self.decode_str(default.as_ref()).into_owned();
+        let answer = dialogs::ask(Dialog::Input { text, default: default_text.clone(), number: false });
+        if answer.text == default_text {
+            // Unchanged: the game gets its own bytes back
+            return Ok(default.into())
+        }
+        Ok(self.encode_typed(&answer.text).into())
+    }
+
+    /// Text the player typed, in the game's encoding. A character the encoding doesn't have becomes "?", as it does
+    /// when Windows hands typed text to a program like GM8 that doesn't use Unicode.
+    fn encode_typed(&self, text: &str) -> gml::String {
+        if let Some(bytes) = self.encode_str_maybe(text) {
+            return bytes.into_owned().into()
+        }
+        let mut bytes = Vec::with_capacity(text.len());
+        let mut buffer = [0; 4];
+        for c in text.chars() {
+            match self.encode_str_maybe(c.encode_utf8(&mut buffer)) {
+                Some(encoded) => bytes.extend_from_slice(&encoded),
+                None => bytes.push(b'?'),
+            }
+        }
+        bytes.into()
     }
 
     pub fn get_color(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function get_color")
+        not_implemented("get_color")
     }
 
     pub fn get_open_filename(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function get_open_filename")
+        not_implemented("get_open_filename")
     }
 
     pub fn get_save_filename(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function get_save_filename")
+        not_implemented("get_save_filename")
     }
 
     pub fn get_directory(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function get_directory")
+        not_implemented("get_directory")
     }
 
     pub fn get_directory_alt(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function get_directory_alt")
+        not_implemented("get_directory_alt")
     }
 
     // NB: This function is constant because numlock state is tracked.
@@ -7088,22 +7205,22 @@ impl Game {
         Ok(Default::default())
     }
 
-    pub fn keyboard_key_press(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // let key = expect_args!(args, [int])?;
-        // if let Ok(vk) = u8::try_from(key) {
-        //     self.input.button_press(vk, true);
-        // }
-        // Ok(Default::default())
-        todo!() // should go on next event poll
+    // Like GM8, a simulated key press or release reaches the game with the next input poll, as if the key had been
+    // pressed (local change, not upstream, which panics here)
+    pub fn keyboard_key_press(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let key = expect_args!(args, [int])?;
+        if let Ok(vk) = u8::try_from(key) {
+            self.simulated_keys.push((true, vk));
+        }
+        Ok(Default::default())
     }
 
-    pub fn keyboard_key_release(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // let key = expect_args!(args, [int])?;
-        // if let Ok(vk) = u8::try_from(key) {
-        //     self.input.button_release(vk, true);
-        // }
-        // Ok(Default::default())
-        todo!() // should go on next event poll
+    pub fn keyboard_key_release(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let key = expect_args!(args, [int])?;
+        if let Ok(vk) = u8::try_from(key) {
+            self.simulated_keys.push((false, vk));
+        }
+        Ok(Default::default())
     }
 
     pub fn keyboard_set_map(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -7197,98 +7314,98 @@ impl Game {
 
     pub fn joystick_exists(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_exists")
+        //not_implemented("joystick_exists")
         // TODO
         Ok(gml::FALSE.into())
     }
 
     pub fn joystick_direction(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_direction")
+        //not_implemented("joystick_direction")
         // TODO
         Ok(101.into())
     }
 
     pub fn joystick_name(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_name")
+        //not_implemented("joystick_name")
         // TODO
         Ok("".into())
     }
 
     pub fn joystick_axes(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_axes")
+        //not_implemented("joystick_axes")
         // TODO
         Ok(0.into())
     }
 
     pub fn joystick_buttons(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_buttons")
+        //not_implemented("joystick_buttons")
         // TODO
         Ok(0.into())
     }
 
     pub fn joystick_has_pov(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_has_pov")
+        //not_implemented("joystick_has_pov")
         // TODO
         Ok(gml::FALSE.into())
     }
 
     pub fn joystick_check_button(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        //unimplemented!("Called unimplemented kernel function joystick_check_button")
+        //not_implemented("joystick_check_button")
         // TODO
         Ok(gml::FALSE.into())
     }
 
     pub fn joystick_xpos(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_xpos")
+        //not_implemented("joystick_xpos")
         // TODO
         Ok(0.into())
     }
 
     pub fn joystick_ypos(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_ypos")
+        //not_implemented("joystick_ypos")
         // TODO
         Ok(0.into())
     }
 
     pub fn joystick_zpos(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_zpos")
+        //not_implemented("joystick_zpos")
         // TODO
         Ok(0.into())
     }
 
     pub fn joystick_rpos(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_rpos")
+        //not_implemented("joystick_rpos")
         // TODO
         Ok(0.into())
     }
 
     pub fn joystick_upos(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_upos")
+        //not_implemented("joystick_upos")
         // TODO
         Ok(0.into())
     }
 
     pub fn joystick_vpos(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_vpos")
+        //not_implemented("joystick_vpos")
         // TODO
         Ok(0.into())
     }
 
     pub fn joystick_pov(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        //unimplemented!("Called unimplemented kernel function joystick_pov")
+        //not_implemented("joystick_pov")
         // TODO
         Ok((-1).into())
     }
@@ -7330,6 +7447,12 @@ impl Game {
         expect_args!(args, [])?;
         if self.play_type == PlayType::Normal {
             self.input.set_keyboard_lastkey(0);
+            // Compatibility tests answer it with keys of their own (local change, see devtest.rs)
+            if let Some(key) = crate::devtest::take_wait_key() {
+                self.input.button_press(key, true);
+                self.input.button_release(key, true);
+                return Ok(Default::default())
+            }
             while self.input.keyboard_lastkey() == 0 {
                 datetime::sleep(std::time::Duration::from_millis(50));
                 self.process_window_events();
@@ -7340,147 +7463,147 @@ impl Game {
 
     pub fn mouse_wait(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function mouse_wait")
+        not_implemented("mouse_wait")
     }
 
     pub fn mplay_init_ipx(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function mplay_init_ipx")
+        not_implemented("mplay_init_ipx")
     }
 
     pub fn mplay_init_tcpip(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function mplay_init_tcpip")
+        not_implemented("mplay_init_tcpip")
     }
 
     pub fn mplay_init_modem(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function mplay_init_modem")
+        not_implemented("mplay_init_modem")
     }
 
     pub fn mplay_init_serial(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 5
-        unimplemented!("Called unimplemented kernel function mplay_init_serial")
+        not_implemented("mplay_init_serial")
     }
 
     pub fn mplay_connect_status(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function mplay_connect_status")
+        not_implemented("mplay_connect_status")
     }
 
     pub fn mplay_end(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function mplay_end")
+        not_implemented("mplay_end")
     }
 
     pub fn mplay_session_mode(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function mplay_session_mode")
+        not_implemented("mplay_session_mode")
     }
 
     pub fn mplay_session_create(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function mplay_session_create")
+        not_implemented("mplay_session_create")
     }
 
     pub fn mplay_session_find(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function mplay_session_find")
+        not_implemented("mplay_session_find")
     }
 
     pub fn mplay_session_name(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function mplay_session_name")
+        not_implemented("mplay_session_name")
     }
 
     pub fn mplay_session_join(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function mplay_session_join")
+        not_implemented("mplay_session_join")
     }
 
     pub fn mplay_session_status(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function mplay_session_status")
+        not_implemented("mplay_session_status")
     }
 
     pub fn mplay_session_end(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function mplay_session_end")
+        not_implemented("mplay_session_end")
     }
 
     pub fn mplay_player_find(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function mplay_player_find")
+        not_implemented("mplay_player_find")
     }
 
     pub fn mplay_player_name(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function mplay_player_name")
+        not_implemented("mplay_player_name")
     }
 
     pub fn mplay_player_id(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function mplay_player_id")
+        not_implemented("mplay_player_id")
     }
 
     pub fn mplay_data_write(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function mplay_data_write")
+        not_implemented("mplay_data_write")
     }
 
     pub fn mplay_data_read(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function mplay_data_read")
+        not_implemented("mplay_data_read")
     }
 
     pub fn mplay_data_mode(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function mplay_data_mode")
+        not_implemented("mplay_data_mode")
     }
 
     pub fn mplay_message_send(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function mplay_message_send")
+        not_implemented("mplay_message_send")
     }
 
     pub fn mplay_message_send_guaranteed(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function mplay_message_send_guaranteed")
+        not_implemented("mplay_message_send_guaranteed")
     }
 
     pub fn mplay_message_receive(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function mplay_message_receive")
+        not_implemented("mplay_message_receive")
     }
 
     pub fn mplay_message_id(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function mplay_message_id")
+        not_implemented("mplay_message_id")
     }
 
     pub fn mplay_message_value(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function mplay_message_value")
+        not_implemented("mplay_message_value")
     }
 
     pub fn mplay_message_player(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function mplay_message_player")
+        not_implemented("mplay_message_player")
     }
 
     pub fn mplay_message_name(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function mplay_message_name")
+        not_implemented("mplay_message_name")
     }
 
     pub fn mplay_message_count(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function mplay_message_count")
+        not_implemented("mplay_message_count")
     }
 
     pub fn mplay_message_clear(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function mplay_message_clear")
+        not_implemented("mplay_message_clear")
     }
 
     pub fn mplay_ipaddress(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -7608,92 +7731,92 @@ impl Game {
 
     pub fn external_define0(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function external_define0")
+        not_implemented("external_define0")
     }
 
     pub fn external_call0(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function external_call0")
+        not_implemented("external_call0")
     }
 
     pub fn external_define1(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function external_define1")
+        not_implemented("external_define1")
     }
 
     pub fn external_call1(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function external_call1")
+        not_implemented("external_call1")
     }
 
     pub fn external_define2(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 5
-        unimplemented!("Called unimplemented kernel function external_define2")
+        not_implemented("external_define2")
     }
 
     pub fn external_call2(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function external_call2")
+        not_implemented("external_call2")
     }
 
     pub fn external_define3(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 6
-        unimplemented!("Called unimplemented kernel function external_define3")
+        not_implemented("external_define3")
     }
 
     pub fn external_call3(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function external_call3")
+        not_implemented("external_call3")
     }
 
     pub fn external_define4(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 7
-        unimplemented!("Called unimplemented kernel function external_define4")
+        not_implemented("external_define4")
     }
 
     pub fn external_call4(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 5
-        unimplemented!("Called unimplemented kernel function external_call4")
+        not_implemented("external_call4")
     }
 
     pub fn external_define5(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function external_define5")
+        not_implemented("external_define5")
     }
 
     pub fn external_call5(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 6
-        unimplemented!("Called unimplemented kernel function external_call5")
+        not_implemented("external_call5")
     }
 
     pub fn external_define6(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function external_define6")
+        not_implemented("external_define6")
     }
 
     pub fn external_call6(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 7
-        unimplemented!("Called unimplemented kernel function external_call6")
+        not_implemented("external_call6")
     }
 
     pub fn external_define7(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function external_define7")
+        not_implemented("external_define7")
     }
 
     pub fn external_call7(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 8
-        unimplemented!("Called unimplemented kernel function external_call7")
+        not_implemented("external_call7")
     }
 
     pub fn external_define8(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function external_define8")
+        not_implemented("external_define8")
     }
 
     pub fn external_call8(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 9
-        unimplemented!("Called unimplemented kernel function external_call8")
+        not_implemented("external_call8")
     }
 
     pub fn execute_string(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -7913,17 +8036,17 @@ impl Game {
 
     pub fn clipboard_has_text(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function clipboard_has_text")
+        not_implemented("clipboard_has_text")
     }
 
     pub fn clipboard_set_text(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function clipboard_set_text")
+        not_implemented("clipboard_set_text")
     }
 
     pub fn clipboard_get_text(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function clipboard_get_text")
+        not_implemented("clipboard_get_text")
     }
 
     pub fn date_current_datetime(&self, args: &[Value]) -> gml::Result<Value> {
@@ -7975,12 +8098,12 @@ impl Game {
 
     pub fn date_inc_year(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function date_inc_year")
+        not_implemented("date_inc_year")
     }
 
     pub fn date_inc_month(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function date_inc_month")
+        not_implemented("date_inc_month")
     }
 
     pub fn date_inc_week(args: &[Value]) -> gml::Result<Value> {
@@ -8074,97 +8197,97 @@ impl Game {
 
     pub fn date_year_span(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function date_year_span")
+        not_implemented("date_year_span")
     }
 
     pub fn date_month_span(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function date_month_span")
+        not_implemented("date_month_span")
     }
 
     pub fn date_week_span(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function date_week_span")
+        not_implemented("date_week_span")
     }
 
     pub fn date_day_span(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function date_day_span")
+        not_implemented("date_day_span")
     }
 
     pub fn date_hour_span(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function date_hour_span")
+        not_implemented("date_hour_span")
     }
 
     pub fn date_minute_span(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function date_minute_span")
+        not_implemented("date_minute_span")
     }
 
     pub fn date_second_span(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function date_second_span")
+        not_implemented("date_second_span")
     }
 
     pub fn date_compare_datetime(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function date_compare_datetime")
+        not_implemented("date_compare_datetime")
     }
 
     pub fn date_compare_date(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function date_compare_date")
+        not_implemented("date_compare_date")
     }
 
     pub fn date_compare_time(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function date_compare_time")
+        not_implemented("date_compare_time")
     }
 
     pub fn date_date_of(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function date_date_of")
+        not_implemented("date_date_of")
     }
 
     pub fn date_time_of(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function date_time_of")
+        not_implemented("date_time_of")
     }
 
     pub fn date_datetime_string(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function date_datetime_string")
+        not_implemented("date_datetime_string")
     }
 
     pub fn date_date_string(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function date_date_string")
+        not_implemented("date_date_string")
     }
 
     pub fn date_time_string(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function date_time_string")
+        not_implemented("date_time_string")
     }
 
     pub fn date_days_in_month(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function date_days_in_month")
+        not_implemented("date_days_in_month")
     }
 
     pub fn date_days_in_year(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function date_days_in_year")
+        not_implemented("date_days_in_year")
     }
 
     pub fn date_leap_year(_args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function date_leap_year")
+        not_implemented("date_leap_year")
     }
 
     pub fn date_is_today(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function date_is_today")
+        not_implemented("date_is_today")
     }
 
     pub fn sprite_exists(&self, args: &[Value]) -> gml::Result<Value> {
@@ -8525,7 +8648,8 @@ impl Game {
 
     pub fn sprite_add(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (fname, imgnumb, removeback, smooth, origin_x, origin_y) =
-            expect_args!(args, [string, int, bool, bool, int, int])?;
+            expect_args!(args, [bytes, int, bool, bool, int, int])?;
+        let fname = self.decode_str(fname.as_ref());
         let imgnumb = imgnumb.max(1) as usize;
         let mut images = match file::load_animation(file::to_path(&fname).as_ref(), imgnumb) {
             Ok(frames) => frames,
@@ -8575,7 +8699,8 @@ impl Game {
 
     pub fn sprite_replace(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (sprite_id, fname, imgnumb, removeback, smooth, origin_x, origin_y) =
-            expect_args!(args, [int, string, int, bool, bool, int, int])?;
+            expect_args!(args, [int, bytes, int, bool, bool, int, int])?;
+        let fname = self.decode_str(fname.as_ref());
         if let Some(sprite) = self.assets.sprites.get_asset_mut(sprite_id) {
             for frame in &sprite.frames {
                 self.renderer.delete_sprite(frame.atlas_ref);
@@ -8630,12 +8755,12 @@ impl Game {
 
     pub fn sprite_add_sprite(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function sprite_add_sprite")
+        not_implemented("sprite_add_sprite")
     }
 
     pub fn sprite_replace_sprite(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function sprite_replace_sprite")
+        not_implemented("sprite_replace_sprite")
     }
 
     pub fn sprite_delete(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -8653,7 +8778,7 @@ impl Game {
 
     pub fn sprite_duplicate(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function sprite_duplicate")
+        not_implemented("sprite_duplicate")
     }
 
     pub fn sprite_assign(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -8704,11 +8829,12 @@ impl Game {
 
     pub fn sprite_merge(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function sprite_merge")
+        not_implemented("sprite_merge")
     }
 
     pub fn sprite_save(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (sprite_id, subimg, fname) = expect_args!(args, [int, int, string])?;
+        let (sprite_id, subimg, fname) = expect_args!(args, [int, int, bytes])?;
+        let fname = self.decode_str(fname.as_ref());
         if let Some(sprite) = self.assets.sprites.get_asset(sprite_id) {
             let image_index = subimg % sprite.frames.len() as i32;
             if let Some(frame) = sprite.get_frame(image_index) {
@@ -8727,7 +8853,7 @@ impl Game {
 
     pub fn sprite_save_strip(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function sprite_save_strip")
+        not_implemented("sprite_save_strip")
     }
 
     pub fn sprite_collision_mask(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -8945,11 +9071,12 @@ impl Game {
 
     pub fn background_create_gradient(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 5
-        unimplemented!("Called unimplemented kernel function background_create_gradient")
+        not_implemented("background_create_gradient")
     }
 
     pub fn background_add(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (fname, removeback, smooth) = expect_args!(args, [string, bool, bool])?;
+        let (fname, removeback, smooth) = expect_args!(args, [bytes, bool, bool])?;
+        let fname = self.decode_str(fname.as_ref());
         let mut image = match file::load_image(file::to_path(&fname).as_ref()) {
             Ok(im) => im,
             Err(e) => {
@@ -8975,7 +9102,8 @@ impl Game {
     }
 
     pub fn background_replace(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (background_id, fname, removeback, smooth) = expect_args!(args, [int, string, bool, bool])?;
+        let (background_id, fname, removeback, smooth) = expect_args!(args, [int, bytes, bool, bool])?;
+        let fname = self.decode_str(fname.as_ref());
         if let Some(background) = self.assets.backgrounds.get_asset_mut(background_id) {
             if let Some(atlas_ref) = background.atlas_ref {
                 self.renderer.delete_sprite(atlas_ref);
@@ -9008,12 +9136,12 @@ impl Game {
 
     pub fn background_add_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function background_add_background")
+        not_implemented("background_add_background")
     }
 
     pub fn background_replace_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function background_replace_background")
+        not_implemented("background_replace_background")
     }
 
     pub fn background_delete(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -9091,7 +9219,8 @@ impl Game {
     }
 
     pub fn background_save(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (background_id, fname) = expect_args!(args, [int, string])?;
+        let (background_id, fname) = expect_args!(args, [int, bytes])?;
+        let fname = self.decode_str(fname.as_ref());
         if let Some(background) = self.assets.backgrounds.get_asset(background_id) {
             if let Some(atlas_ref) = background.atlas_ref {
                 // get RGBA
@@ -9143,7 +9272,8 @@ impl Game {
     }
 
     pub fn sound_add(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (fname, kind, preload) = expect_args!(args, [string, int, bool])?;
+        let (fname, kind, preload) = expect_args!(args, [bytes, int, bool])?;
+        let fname = self.decode_str(fname.as_ref());
         let path_buf = std::path::PathBuf::from(fname.as_ref());
         let data = match std::fs::read(&path_buf) {
             Ok(b) => b.into_boxed_slice(),
@@ -9171,7 +9301,8 @@ impl Game {
     }
 
     pub fn sound_replace(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (sound_id, fname, kind, preload) = expect_args!(args, [int, string, int, bool])?;
+        let (sound_id, fname, kind, preload) = expect_args!(args, [int, bytes, int, bool])?;
+        let fname = self.decode_str(fname.as_ref());
         if let Some(sound) = self.assets.sounds.get_asset_mut(sound_id) {
             self.audio.stop_sound(sound_id);
             sound.gml_kind = kind.into();
@@ -9259,12 +9390,12 @@ impl Game {
 
     pub fn font_add(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 6
-        unimplemented!("Called unimplemented kernel function font_add")
+        not_implemented("font_add")
     }
 
     pub fn font_replace(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 7
-        unimplemented!("Called unimplemented kernel function font_replace")
+        not_implemented("font_replace")
     }
 
     pub fn font_add_sprite(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -9566,7 +9697,7 @@ impl Game {
 
     pub fn path_append(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function path_append")
+        not_implemented("path_append")
     }
 
     pub fn path_delete(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -9590,7 +9721,7 @@ impl Game {
 
     pub fn path_insert_point(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 5
-        unimplemented!("Called unimplemented kernel function path_insert_point")
+        not_implemented("path_insert_point")
     }
 
     pub fn path_change_point(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -9610,12 +9741,12 @@ impl Game {
 
     pub fn path_delete_point(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function path_delete_point")
+        not_implemented("path_delete_point")
     }
 
     pub fn path_clear_points(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function path_clear_points")
+        not_implemented("path_clear_points")
     }
 
     pub fn path_reverse(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -9959,7 +10090,7 @@ impl Game {
 
     pub fn object_delete(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function object_delete")
+        not_implemented("object_delete")
     }
 
     pub fn object_event_clear(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -10036,7 +10167,7 @@ impl Game {
 
     pub fn room_set_code(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function room_set_code")
+        not_implemented("room_set_code")
     }
 
     pub fn room_set_background_color(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -10245,17 +10376,17 @@ impl Game {
 
     pub fn room_tile_add(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 9
-        unimplemented!("Called unimplemented kernel function room_tile_add")
+        not_implemented("room_tile_add")
     }
 
     pub fn room_tile_add_ext(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 12
-        unimplemented!("Called unimplemented kernel function room_tile_add_ext")
+        not_implemented("room_tile_add_ext")
     }
 
     pub fn room_tile_clear(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function room_tile_clear")
+        not_implemented("room_tile_clear")
     }
 
     pub fn part_type_create(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -11339,12 +11470,12 @@ impl Game {
 
     pub fn ds_queue_write(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function ds_queue_write")
+        not_implemented("ds_queue_write")
     }
 
     pub fn ds_queue_read(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function ds_queue_read")
+        not_implemented("ds_queue_read")
     }
 
     pub fn ds_list_create(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -12187,12 +12318,12 @@ impl Game {
 
     pub fn ds_grid_add_region(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 6
-        unimplemented!("Called unimplemented kernel function ds_grid_add_region")
+        not_implemented("ds_grid_add_region")
     }
 
     pub fn ds_grid_multiply_region(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 6
-        unimplemented!("Called unimplemented kernel function ds_grid_multiply_region")
+        not_implemented("ds_grid_multiply_region")
     }
 
     pub fn ds_grid_set_disk(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -12209,27 +12340,27 @@ impl Game {
 
     pub fn ds_grid_add_disk(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 5
-        unimplemented!("Called unimplemented kernel function ds_grid_add_disk")
+        not_implemented("ds_grid_add_disk")
     }
 
     pub fn ds_grid_multiply_disk(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 5
-        unimplemented!("Called unimplemented kernel function ds_grid_multiply_disk")
+        not_implemented("ds_grid_multiply_disk")
     }
 
     pub fn ds_grid_set_grid_region(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 8
-        unimplemented!("Called unimplemented kernel function ds_grid_set_grid_region")
+        not_implemented("ds_grid_set_grid_region")
     }
 
     pub fn ds_grid_add_grid_region(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 8
-        unimplemented!("Called unimplemented kernel function ds_grid_add_grid_region")
+        not_implemented("ds_grid_add_grid_region")
     }
 
     pub fn ds_grid_multiply_grid_region(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 8
-        unimplemented!("Called unimplemented kernel function ds_grid_multiply_grid_region")
+        not_implemented("ds_grid_multiply_grid_region")
     }
 
     pub fn ds_grid_get(&self, args: &[Value]) -> gml::Result<Value> {
@@ -12299,22 +12430,22 @@ impl Game {
 
     pub fn ds_grid_get_disk_sum(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function ds_grid_get_disk_sum")
+        not_implemented("ds_grid_get_disk_sum")
     }
 
     pub fn ds_grid_get_disk_max(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function ds_grid_get_disk_max")
+        not_implemented("ds_grid_get_disk_max")
     }
 
     pub fn ds_grid_get_disk_min(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function ds_grid_get_disk_min")
+        not_implemented("ds_grid_get_disk_min")
     }
 
     pub fn ds_grid_get_disk_mean(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function ds_grid_get_disk_mean")
+        not_implemented("ds_grid_get_disk_mean")
     }
 
     pub fn ds_grid_value_exists(&self, args: &[Value]) -> gml::Result<Value> {
@@ -12396,7 +12527,7 @@ impl Game {
 
     pub fn ds_grid_shuffle(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function ds_grid_shuffle")
+        not_implemented("ds_grid_shuffle")
     }
 
     pub fn ds_grid_write(&self, args: &[Value]) -> gml::Result<Value> {
@@ -12514,12 +12645,12 @@ impl Game {
 
     pub fn sound_fade(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function sound_fade")
+        not_implemented("sound_fade")
     }
 
     pub fn sound_pan(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function sound_pan")
+        not_implemented("sound_pan")
     }
 
     pub fn sound_background_tempo(&mut self, _args: &[Value]) -> gml::Result<Value> {
@@ -12536,162 +12667,162 @@ impl Game {
 
     pub fn sound_set_search_directory(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function sound_set_search_directory")
+        not_implemented("sound_set_search_directory")
     }
 
     pub fn sound_effect_set(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function sound_effect_set")
+        not_implemented("sound_effect_set")
     }
 
     pub fn sound_effect_chorus(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 8
-        unimplemented!("Called unimplemented kernel function sound_effect_chorus")
+        not_implemented("sound_effect_chorus")
     }
 
     pub fn sound_effect_compressor(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 7
-        unimplemented!("Called unimplemented kernel function sound_effect_compressor")
+        not_implemented("sound_effect_compressor")
     }
 
     pub fn sound_effect_echo(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 6
-        unimplemented!("Called unimplemented kernel function sound_effect_echo")
+        not_implemented("sound_effect_echo")
     }
 
     pub fn sound_effect_flanger(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 8
-        unimplemented!("Called unimplemented kernel function sound_effect_flanger")
+        not_implemented("sound_effect_flanger")
     }
 
     pub fn sound_effect_gargle(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function sound_effect_gargle")
+        not_implemented("sound_effect_gargle")
     }
 
     pub fn sound_effect_equalizer(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function sound_effect_equalizer")
+        not_implemented("sound_effect_equalizer")
     }
 
     pub fn sound_effect_reverb(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 5
-        unimplemented!("Called unimplemented kernel function sound_effect_reverb")
+        not_implemented("sound_effect_reverb")
     }
 
     pub fn sound_3d_set_sound_position(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function sound_3d_set_sound_position")
+        not_implemented("sound_3d_set_sound_position")
     }
 
     pub fn sound_3d_set_sound_velocity(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function sound_3d_set_sound_velocity")
+        not_implemented("sound_3d_set_sound_velocity")
     }
 
     pub fn sound_3d_set_sound_distance(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 3
-        unimplemented!("Called unimplemented kernel function sound_3d_set_sound_distance")
+        not_implemented("sound_3d_set_sound_distance")
     }
 
     pub fn sound_3d_set_sound_cone(&mut self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 7
-        unimplemented!("Called unimplemented kernel function sound_3d_set_sound_cone")
+        not_implemented("sound_3d_set_sound_cone")
     }
 
     pub fn cd_init(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_init")
+        not_implemented("cd_init")
     }
 
     pub fn cd_present(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_present")
+        not_implemented("cd_present")
     }
 
     pub fn cd_number(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_number")
+        not_implemented("cd_number")
     }
 
     pub fn cd_playing(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_playing")
+        not_implemented("cd_playing")
     }
 
     pub fn cd_paused(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_paused")
+        not_implemented("cd_paused")
     }
 
     pub fn cd_track(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_track")
+        not_implemented("cd_track")
     }
 
     pub fn cd_length(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_length")
+        not_implemented("cd_length")
     }
 
     pub fn cd_track_length(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function cd_track_length")
+        not_implemented("cd_track_length")
     }
 
     pub fn cd_position(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_position")
+        not_implemented("cd_position")
     }
 
     pub fn cd_track_position(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_track_position")
+        not_implemented("cd_track_position")
     }
 
     pub fn cd_play(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 2
-        unimplemented!("Called unimplemented kernel function cd_play")
+        not_implemented("cd_play")
     }
 
     pub fn cd_stop(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_stop")
+        not_implemented("cd_stop")
     }
 
     pub fn cd_pause(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_pause")
+        not_implemented("cd_pause")
     }
 
     pub fn cd_resume(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_resume")
+        not_implemented("cd_resume")
     }
 
     pub fn cd_set_position(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function cd_set_position")
+        not_implemented("cd_set_position")
     }
 
     pub fn cd_set_track_position(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function cd_set_track_position")
+        not_implemented("cd_set_track_position")
     }
 
     pub fn cd_open_door(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_open_door")
+        not_implemented("cd_open_door")
     }
 
     pub fn cd_close_door(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 0
-        unimplemented!("Called unimplemented kernel function cd_close_door")
+        not_implemented("cd_close_door")
     }
 
     pub fn mci_command(&self, _args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function MCI_command")
+        not_implemented("MCI_command")
     }
 
     pub fn d3d_start(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -13447,7 +13578,8 @@ impl Game {
     }
 
     pub fn d3d_model_load(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (model_id, fname) = expect_args!(args, [int, string])?;
+        let (model_id, fname) = expect_args!(args, [int, bytes])?;
+        let fname = self.decode_str(fname.as_ref());
         fn load_model(fname: &str) -> Result<model::Model, Box<dyn std::error::Error>> {
             let mut file = std::io::BufReader::new(std::fs::File::open(file::to_path(&fname).as_ref())?);
             let version = file::read_real(&mut file)?;
@@ -13565,7 +13697,8 @@ impl Game {
     }
 
     pub fn d3d_model_save(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (model_id, fname) = expect_args!(args, [int, string])?;
+        let (model_id, fname) = expect_args!(args, [int, bytes])?;
+        let fname = self.decode_str(fname.as_ref());
         fn save_model(model: &model::Model, fname: &str) -> std::io::Result<()> {
             let mut file = std::io::BufWriter::new(std::fs::File::create(file::to_path(&fname).as_ref())?);
             writeln!(&mut file, "100\r\n{}\r", model.commands.len())?;

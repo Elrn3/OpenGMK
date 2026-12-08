@@ -1,6 +1,7 @@
 //! Sound file decoders for the re-implemented audio DLLs: OGG Vorbis (lewton), WAV and MP3 (rmp3, which the GM8
-//! sound code already uses). All of them decode while playing, so only the file itself is kept in memory (the real
-//! DLLs decode a whole OGG into a 16-bit buffer, which would take over 300 MB for some games).
+//! sound code already uses). These decode while playing, so only the file itself is kept in memory (the real DLLs
+//! decode a whole OGG into a 16-bit buffer, which would take over 300 MB for some games). MIDI files are synthesized
+//! into memory instead (see midi.rs).
 
 use lewton::{
     audio::{get_decoded_sample_count, read_audio_packet_generic, PreviousWindowRight},
@@ -10,6 +11,10 @@ use lewton::{
 };
 use ogg::PacketReader;
 use rmp3::{RawDecoder, MAX_SAMPLES_PER_FRAME};
+use super::{
+    midi,
+    rendered::{RenderedData, RenderedDecoder},
+};
 use std::{
     io::{Cursor, SeekFrom},
     sync::Arc,
@@ -21,16 +26,21 @@ pub enum SoundData {
     Ogg(Arc<OggData>),
     Wav(Arc<WavData>),
     Mp3(Arc<Mp3Data>),
+    Midi(Arc<RenderedData>),
 }
 
 impl SoundData {
-    /// Recognises the file by its contents (OGG Vorbis, RIFF WAVE or MPEG audio); `None` for anything else or a
+    /// Recognises the file by its contents (OGG Vorbis, RIFF WAVE, MPEG audio or MIDI); `None` for anything else or a
     /// broken file.
     pub fn new(bytes: Vec<u8>) -> Option<Self> {
         if bytes.starts_with(b"OggS") {
             OggData::new(bytes.into()).map(|d| Self::Ogg(Arc::new(d)))
         } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+            // Windows also plays ADPCM and GSM WAV files, so those are decoded to PCM first (see adpcm.rs)
+            let bytes = crate::game::audio::adpcm::to_pcm_wav(&bytes).unwrap_or(bytes);
             WavData::new(bytes.into()).map(|d| Self::Wav(Arc::new(d)))
+        } else if midi::is_midi(&bytes) {
+            midi::render(&bytes).map(Self::Midi)
         } else if bytes.starts_with(b"ID3") || (bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] & 0xE0 == 0xE0) {
             Mp3Data::new(bytes.into()).map(|d| Self::Mp3(Arc::new(d)))
         } else {
@@ -43,6 +53,7 @@ impl SoundData {
             Self::Ogg(d) => usize::from(d.ident.audio_channels),
             Self::Wav(d) => usize::from(d.channels),
             Self::Mp3(d) => usize::from(d.channels),
+            Self::Midi(d) => usize::from(d.channels),
         }
     }
 
@@ -51,6 +62,7 @@ impl SoundData {
             Self::Ogg(d) => d.ident.audio_sample_rate,
             Self::Wav(d) => d.sample_rate,
             Self::Mp3(d) => d.sample_rate,
+            Self::Midi(d) => d.sample_rate,
         }
     }
 
@@ -60,6 +72,7 @@ impl SoundData {
             Self::Ogg(d) => d.total_frames,
             Self::Wav(d) => d.total_frames,
             Self::Mp3(d) => d.total_frames,
+            Self::Midi(d) => d.total_frames,
         }
     }
 
@@ -70,6 +83,7 @@ impl SoundData {
             Self::Ogg(d) => u64::from(d.ident.audio_channels) * 2,
             Self::Wav(d) => u64::from(d.block_align),
             Self::Mp3(d) => u64::from(d.channels) * 2,
+            Self::Midi(d) => u64::from(d.channels) * 2,
         }
     }
 
@@ -79,6 +93,7 @@ impl SoundData {
             Self::Ogg(d) => Decoder::Ogg(OggDecoder::new(d.clone())),
             Self::Wav(d) => Decoder::Wav(WavDecoder { data: d.clone(), pos: 0 }),
             Self::Mp3(d) => Decoder::Mp3(Mp3Decoder::new(d.clone())),
+            Self::Midi(d) => Decoder::Midi(RenderedDecoder::new(d.clone())),
         }
     }
 }
@@ -87,6 +102,7 @@ pub enum Decoder {
     Ogg(OggDecoder),
     Wav(WavDecoder),
     Mp3(Mp3Decoder),
+    Midi(RenderedDecoder),
 }
 
 impl Decoder {
@@ -97,6 +113,7 @@ impl Decoder {
             Self::Ogg(d) => d.read(out),
             Self::Wav(d) => d.read(out),
             Self::Mp3(d) => d.read(out),
+            Self::Midi(d) => d.read(out),
         }
     }
 
@@ -106,6 +123,7 @@ impl Decoder {
             Self::Ogg(d) => d.seek(pos),
             Self::Wav(d) => d.pos = pos.min(d.data.total_frames),
             Self::Mp3(d) => d.seek(pos),
+            Self::Midi(d) => d.seek(pos),
         }
     }
 }

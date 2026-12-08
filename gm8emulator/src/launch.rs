@@ -7,9 +7,16 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
+pub use crate::game::programs::{take_next_game, NextGame};
+
 /// Loads the game executable at `path` and plays it until the game ends.
 /// The game's folder becomes the working directory, so saves are written next to the game, as on Windows.
-pub fn play(path: &Path) -> Result<(), String> {
+/// `registry` is the file that keeps what games write to the registry (see game/registry.rs); without one, it only
+/// lasts until the game ends. Afterwards, `take_next_game` tells whether the game started another game to take over.
+pub fn play(path: &Path, registry: Option<PathBuf>) -> Result<(), String> {
+    if let Some(registry) = registry {
+        crate::game::registry::set_file(registry);
+    }
     let mut file = std::fs::read(path).map_err(|e| format!("failed to open '{}': {}", path.display(), e))?;
     let assets = gm8exe::reader::from_exe(&mut file, None::<fn(&str)>, false, true)
         .map_err(|e| format!("failed to load '{}' - {}", path.display(), e))?;
@@ -29,6 +36,8 @@ pub fn play(path: &Path) -> Result<(), String> {
         PlayType::Normal,
     )
     .map_err(|e| format!("failed to launch game: {}", e))?;
+    // Runtime errors can be ignored, as in GM8 (see game/runtime_errors.rs)
+    game.ignore_errors = true;
 
     // Remember what to clean up, because running the game takes ownership of it
     let temp_dir: PathBuf = game.decode_str(game.temp_directory.as_ref()).into_owned().into();

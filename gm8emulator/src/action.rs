@@ -335,6 +335,85 @@ impl Game {
         Ok(())
     }
 
+    /// Runs a normal action (a function or a piece of code) and returns its result.
+    fn run_action(
+        &mut self,
+        action: &Action,
+        args: &[Node],
+        gml_body: &GmlBody,
+        this: usize,
+        other: usize,
+        event_type: usize,
+        event_number: usize,
+        as_object: i32,
+    ) -> gml::Result<Value> {
+        let mut context = Context {
+            this,
+            other,
+            event_action: action.index,
+            relative: action.relative,
+            event_type,
+            event_number,
+            event_object: as_object,
+            ..Default::default()
+        };
+
+        let mut returned_value = Default::default();
+        match action.target {
+            None | Some(gml::SELF) | Some(gml::OTHER) => {
+                if action.target == Some(gml::OTHER) {
+                    context.this = other;
+                    context.other = this;
+                }
+
+                let mut arg_values: [Value; 16] = Default::default();
+                for (dest, src) in arg_values.iter_mut().zip(args.iter()) {
+                    *dest = self.eval(src, &mut context)?;
+                }
+
+                returned_value = match gml_body {
+                    GmlBody::ContextFunction(f) => f.0(self, &mut context, &arg_values[..args.len()])?,
+                    GmlBody::StateFunction(f) => f.0(self, &arg_values[..args.len()])?,
+                    GmlBody::RoutineFunction(f) => f.0(self, &arg_values[..args.len()])?,
+                    GmlBody::ValueFunction(f) => f.0(&arg_values[..args.len()])?,
+                    GmlBody::Code(code) => {
+                        context.arguments = arg_values;
+                        context.argument_count = args.len();
+                        self.execute(code, &mut context)?;
+                        context.return_value
+                    },
+                };
+            },
+            Some(i) if i < 0 => (),
+            Some(i) => {
+                context.other = this;
+                let mut iter = self.room.instance_list.iter_by_identity(i);
+                while let Some(instance) = iter.next(&self.room.instance_list) {
+                    context.this = instance;
+
+                    let mut arg_values: [Value; 16] = Default::default();
+                    for (dest, src) in arg_values.iter_mut().zip(args.iter()) {
+                        *dest = self.eval(src, &mut context)?;
+                    }
+
+                    returned_value = match gml_body {
+                        GmlBody::ContextFunction(f) => f.0(self, &mut context, &arg_values[..args.len()])?,
+                        GmlBody::StateFunction(f) => f.0(self, &arg_values[..args.len()])?,
+                        GmlBody::RoutineFunction(f) => f.0(self, &arg_values[..args.len()])?,
+                        GmlBody::ValueFunction(f) => f.0(&arg_values[..args.len()])?,
+                        GmlBody::Code(code) => {
+                            context.arguments = arg_values;
+                            context.argument_count = args.len();
+                            self.execute(code, &mut context)?;
+                            context.return_value.clone()
+                        },
+                    };
+                }
+            },
+        }
+        Ok(returned_value)
+    }
+
     fn skip_actions(slice: &[Action]) -> usize {
         let mut block_depth: u32 = 0;
         for (i, action) in slice.iter().enumerate() {
@@ -379,77 +458,26 @@ impl Game {
 
             match &action.body {
                 Body::Normal { args, body: gml_body, is_condition } => {
-                    let mut context = Context {
+                    let returned_value = match self.run_action(
+                        action,
+                        args,
+                        gml_body,
                         this,
                         other,
-                        event_action: action.index,
-                        relative: action.relative,
                         event_type,
                         event_number,
-                        event_object: as_object,
-                        ..Default::default()
+                        as_object,
+                    ) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            // Like GM8, the rest of the action that failed is skipped, and the game goes on unless
+                            // it ends because of the error (see Game::runtime_error)
+                            self.runtime_error(error, |game| {
+                                game.describe_action(as_object, event_type, event_number, action.index)
+                            })?;
+                            Value::default()
+                        },
                     };
-
-                    /*
-                    let mut arg_values: [Value; 16] = Default::default();
-                    for (dest, src) in arg_values.iter_mut().zip(args.iter()) {
-                        *dest = self.eval(src, &mut context)?;
-                    }
-                    */
-
-                    let mut returned_value = Default::default();
-                    match action.target {
-                        None | Some(gml::SELF) | Some(gml::OTHER) => {
-                            if action.target == Some(gml::OTHER) {
-                                context.this = other;
-                                context.other = this;
-                            }
-
-                            let mut arg_values: [Value; 16] = Default::default();
-                            for (dest, src) in arg_values.iter_mut().zip(args.iter()) {
-                                *dest = self.eval(src, &mut context)?;
-                            }
-
-                            returned_value = match gml_body {
-                                GmlBody::ContextFunction(f) => f.0(self, &mut context, &arg_values[..args.len()])?,
-                                GmlBody::StateFunction(f) => f.0(self, &arg_values[..args.len()])?,
-                                GmlBody::RoutineFunction(f) => f.0(self, &arg_values[..args.len()])?,
-                                GmlBody::ValueFunction(f) => f.0(&arg_values[..args.len()])?,
-                                GmlBody::Code(code) => {
-                                    context.arguments = arg_values;
-                                    context.argument_count = args.len();
-                                    self.execute(code, &mut context)?;
-                                    context.return_value
-                                },
-                            };
-                        },
-                        Some(i) if i < 0 => (),
-                        Some(i) => {
-                            context.other = this;
-                            let mut iter = self.room.instance_list.iter_by_identity(i);
-                            while let Some(instance) = iter.next(&self.room.instance_list) {
-                                context.this = instance;
-
-                                let mut arg_values: [Value; 16] = Default::default();
-                                for (dest, src) in arg_values.iter_mut().zip(args.iter()) {
-                                    *dest = self.eval(src, &mut context)?;
-                                }
-
-                                returned_value = match gml_body {
-                                    GmlBody::ContextFunction(f) => f.0(self, &mut context, &arg_values[..args.len()])?,
-                                    GmlBody::StateFunction(f) => f.0(self, &arg_values[..args.len()])?,
-                                    GmlBody::RoutineFunction(f) => f.0(self, &arg_values[..args.len()])?,
-                                    GmlBody::ValueFunction(f) => f.0(&arg_values[..args.len()])?,
-                                    GmlBody::Code(code) => {
-                                        context.arguments = arg_values;
-                                        context.argument_count = args.len();
-                                        self.execute(code, &mut context)?;
-                                        context.return_value.clone()
-                                    },
-                                };
-                            }
-                        },
-                    }
 
                     if *is_condition {
                         let do_if = returned_value.is_truthy() != action.invert_condition;

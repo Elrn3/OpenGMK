@@ -222,6 +222,12 @@ fn xmain() -> i32 {
         PlayType::Normal
     };
 
+    // Compatibility tests can keep the registry stand-in (game/registry.rs) in a file; otherwise it only lasts until
+    // the program ends
+    if let Some(file) = env::var_os("GM8DEV_REGISTRY") {
+        game::registry::set_file(file.into());
+    }
+
     let mut components = match Game::launch(
         assets,
         absolute_path,
@@ -239,6 +245,8 @@ fn xmain() -> i32 {
             return EXIT_FAILURE;
         },
     };
+    // Compatibility tests play like the Android app does: runtime errors can be ignored, as in GM8
+    components.ignore_errors = gm8emulator::devtest::config().is_some();
 
     let time_now = GameClock::SpoofedNanos(gml::datetime::now_as_nanos());
 
@@ -276,6 +284,10 @@ fn xmain() -> i32 {
         println!("Runtime error: {}", err);
         EXIT_FAILURE
     } else {
+        // A game can start another game to take over from it (see game/programs.rs)
+        if let Some(next) = gm8emulator::launch::take_next_game() {
+            println!("The game started another game to take over from it: {} {:?}", next.path.display(), next.args);
+        }
         EXIT_SUCCESS
     }
 }

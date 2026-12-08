@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod background;
+pub mod dialogs;
 pub mod draw;
 pub mod events;
 pub mod external;
@@ -10,8 +11,11 @@ pub mod movement;
 pub mod particle;
 pub mod pathfinding;
 pub mod platform;
+pub mod programs;
 pub mod recording;
+pub mod registry;
 pub mod replay;
+pub mod runtime_errors;
 pub mod savestate;
 pub mod surface;
 pub mod transition;
@@ -178,6 +182,11 @@ pub struct Game {
     pub uninit_fields_are_zero: bool,
     pub uninit_args_are_zero: bool,
     pub swap_creation_events: bool,
+    /// Whether runtime errors can be ignored, as in GM8, instead of always ending the game (see runtime_errors.rs).
+    /// Front ends that just play games set this.
+    pub ignore_errors: bool,
+    /// The game's "Abort on all error messages" setting
+    pub abort_on_errors: bool,
 
     pub potential_step_settings: pathfinding::PotentialStepSettings,
 
@@ -235,6 +244,12 @@ pub struct Game {
     pub window_sizeable: bool,
     pub window_visible: bool,
     pub close_requested: bool,
+    /// GM8's "Treat the close button as the <Esc> key" setting (see request_close)
+    pub treat_close_as_esc: bool,
+    /// When closing the window last pressed Esc for the game (see request_close)
+    pub close_pressed_esc: Option<Instant>,
+    /// Key presses (true) and releases from keyboard_key_press and keyboard_key_release, for the next input poll
+    pub simulated_keys: Vec<(bool, u8)>,
     // Scaling type
     pub scaling: Scaling,
     // Width the window is supposed to have, assuming it hasn't been resized by the user
@@ -339,6 +354,8 @@ impl Game {
         capture_recording: bool,
         play_type: PlayType,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        crate::devtest::init_trace();
+        crate::devtest::dump_gml(&assets);
         // Parse file path
         let mut file_path2 = file_path.clone();
         file_path2.pop();
@@ -824,21 +841,26 @@ impl Game {
                                     FileType::None
                                 },
                             },
-                            b".wav" => match audio.add_wav(
-                                data,
-                                sound_id as i32,
-                                b.volume,
-                                b.kind == SoundKind::ThreeDimensional,
-                                b.kind == SoundKind::Multimedia,
-                            ) {
-                                Some(x) => FileType::Wav(x),
-                                None => {
-                                    println!(
-                                        "WARNING: invalid wav data in sound '{}'",
-                                        String::from_utf8_lossy(b.name.0.as_ref())
-                                    );
-                                    FileType::None
-                                },
+                            b".wav" => {
+                                // The start of the file, enough to tell its format if it can't be played
+                                let head = data[..data.len().min(4096)].to_vec();
+                                match audio.add_wav(
+                                    data,
+                                    sound_id as i32,
+                                    b.volume,
+                                    b.kind == SoundKind::ThreeDimensional,
+                                    b.kind == SoundKind::Multimedia,
+                                ) {
+                                    Some(x) => FileType::Wav(x),
+                                    None => {
+                                        println!(
+                                            "WARNING: invalid wav data in sound '{}' ({})",
+                                            String::from_utf8_lossy(b.name.0.as_ref()),
+                                            describe_wav(&head),
+                                        );
+                                        FileType::None
+                                    },
+                                }
                             },
                             _ => FileType::None,
                         },
@@ -1336,6 +1358,8 @@ impl Game {
             uninit_fields_are_zero: settings.zero_uninitialized_vars,
             uninit_args_are_zero: !settings.error_on_uninitialized_args,
             swap_creation_events: settings.swap_creation_events,
+            ignore_errors: false,
+            abort_on_errors: settings.always_abort,
             potential_step_settings: Default::default(),
             transition_kind: 0,
             transition_steps: 80,
@@ -1375,6 +1399,9 @@ impl Game {
             window_border,
             window_icons,
             close_requested: false,
+            treat_close_as_esc: settings.treat_close_as_esc,
+            close_pressed_esc: None,
+            simulated_keys: Vec::new(),
             scaling,
             play_type,
             stored_events: VecDeque::new(),
@@ -1574,7 +1601,12 @@ impl Game {
                 )
             }
         } else {
-            return Err(gml::Error::NonexistentAsset(asset::Type::Room, room_id).into());
+            // If the error is ignored, the game stays in the room it's in, as in GM8
+            self.scene_change = None;
+            self.runtime_error(gml::Error::NonexistentAsset(asset::Type::Room, room_id), |_| {
+                "going to another room".into()
+            })?;
+            return Ok(())
         };
 
         // Update this early so the other events run
@@ -2078,6 +2110,14 @@ impl Game {
         self.window.poll_events();
         match self.play_type {
             PlayType::Normal => {
+                for (press, vk) in std::mem::take(&mut self.simulated_keys) {
+                    if press {
+                        self.input.button_press(vk, true);
+                    } else {
+                        self.input.button_release(vk, true);
+                    }
+                }
+                let mut close = false;
                 for event in self.window.events().into_iter().copied() {
                     match event {
                         Event::KeyboardDown(key) => self.input.button_press(input::ramen2vk(key), true),
@@ -2091,12 +2131,31 @@ impl Game {
                         Event::ScrollUp => self.input.mouse_scroll_up(),
                         Event::ScrollDown => self.input.mouse_scroll_down(),
                         Event::Resize((width, height)) => self.window_inner_size = (width as _, height as _),
-                        Event::CloseRequest => self.close_requested = true,
+                        Event::CloseRequest => close = true,
                         _ => (),
                     }
                 }
+                if close {
+                    self.request_close();
+                }
             },
             _ => (),
+        }
+    }
+
+    /// The window is being closed, by the user or (on Android) from the app's menu. Local change, not upstream (which
+    /// always ends the game): like GM8, a game that treats the close button as <Esc> gets an Esc press instead, so its
+    /// own code can end it. Games often save or tidy up there, e.g. delete a file that otherwise makes the next start
+    /// carry on from the last save. Unlike GM8, a game that is still running a moment later is ended anyway (see
+    /// `run`), so a game can always be closed.
+    pub fn request_close(&mut self) {
+        if self.treat_close_as_esc && self.close_pressed_esc.is_none() {
+            let esc = input::Button::Escape as u8;
+            self.input.button_press(esc, true);
+            self.input.button_release(esc, true);
+            self.close_pressed_esc = Some(Instant::now());
+        } else {
+            self.close_requested = true;
         }
     }
 
@@ -2252,6 +2311,11 @@ impl Game {
                 }
             }
             handle_scene_change!(self);
+
+            // Closing the window pressed Esc, but the game is still running a second later: end it (see request_close)
+            if self.close_pressed_esc.map_or(false, |pressed| pressed.elapsed() >= Duration::from_secs(1)) {
+                self.close_requested = true;
+            }
 
             // Exit if the window was closed by the user, such as by pressing 'X'
             if self.close_requested {
@@ -3104,4 +3168,31 @@ impl<T> GetAsset<T> for Vec<Option<T>> {
     fn get_asset_mut(&mut self, index: ID) -> Option<&mut T> {
         self.get_mut(usize::try_from(index).ok()?)?.as_mut()
     }
+}
+
+/// The format of a WAV file as its header gives it, for the warning about a sound that can't be played (local change)
+fn describe_wav(data: &[u8]) -> String {
+    let u16_at = |p: usize| data.get(p..p + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |p: usize| data.get(p..p + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if data.get(0..4) != Some(b"RIFF") || data.get(8..12) != Some(b"WAVE") {
+        return format!("not a RIFF WAVE file, starts with {:02x?}", &data[..data.len().min(8)])
+    }
+    let mut pos = 12usize;
+    let mut chunks = Vec::new();
+    while let (Some(id), Some(size)) = (data.get(pos..pos + 4), u32_at(pos + 4)) {
+        chunks.push(String::from_utf8_lossy(id).into_owned());
+        if id == b"fmt " {
+            let (tag, channels, rate, bits) = (u16_at(pos + 8), u16_at(pos + 10), u32_at(pos + 12), u16_at(pos + 22));
+            return format!(
+                "format tag {:#06x}, {:?} channels, {:?} Hz, {:?} bits, chunks {:?}",
+                tag.unwrap_or(0),
+                channels,
+                rate,
+                bits,
+                chunks
+            )
+        }
+        pos = pos.saturating_add(8).saturating_add(size as usize).saturating_add(size as usize & 1);
+    }
+    format!("no fmt chunk, chunks {:?}", chunks)
 }

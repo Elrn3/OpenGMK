@@ -3,6 +3,8 @@
 //! Local patch for the Android port, where the Windows DLLs can't run.
 
 pub mod decode;
+mod midi;
+mod rendered;
 pub mod voice;
 
 use self::{decode::Decoder, voice::{Voice, VoiceShared}};
@@ -45,6 +47,19 @@ impl Output {
 
     pub fn stop(&self, id: u64) {
         let _ = self.mixer.stop_external(id);
+    }
+}
+
+/// Finds a file the game asked for: as written, or (elsewhere than Windows, where paths ignore case) looked up one
+/// folder at a time, ignoring case.
+pub fn find_file(path: &str) -> Option<PathBuf> {
+    let path = Path::new(path);
+    if path.is_file() {
+        Some(path.to_path_buf())
+    } else if cfg!(windows) {
+        None
+    } else {
+        find_ignoring_case(path).filter(|found| found.is_file())
     }
 }
 
