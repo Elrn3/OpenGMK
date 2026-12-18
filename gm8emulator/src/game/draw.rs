@@ -177,6 +177,11 @@ impl Game {
             }
         }
 
+        // gm8player: GameMaker: Studio draws the room on the application surface (see gms/kernel.rs)
+        if self.gms.is_some() {
+            self.gms_begin_room();
+        }
+
         // Draw all views
         if self.room.views_enabled {
             // Iter views in a non-borrowing way
@@ -203,6 +208,11 @@ impl Game {
             self.draw_view(0, 0, self.room.width, self.room.height, 0, 0, self.room.width, self.room.height, 0.0)?;
         }
 
+        // gm8player: and then puts the application surface on the window
+        if self.gms.is_some() {
+            self.gms_end_room();
+        }
+
         // Reset viewport
         self.renderer.set_view(
             0,
@@ -215,6 +225,11 @@ impl Game {
             self.unscaled_width as _,
             self.unscaled_height as _,
         );
+
+        // gm8player: GameMaker: Studio's Draw GUI event, drawn over the views (see gms/kernel.rs)
+        if self.gms.is_some() {
+            self.gms_draw_gui()?;
+        }
 
         // Apply room caption
         let title = self.get_window_title();

@@ -192,6 +192,20 @@ pub trait RendererTrait {
     fn duplicate_sprite(&mut self, atlas_ref: AtlasRef) -> Result<AtlasRef, String>;
     fn delete_sprite(&mut self, atlas_ref: AtlasRef);
 
+    /// gm8player: compiles a GameMaker: Studio shader, already translated to GLSL 3.30 (see gms/shaders.rs).
+    /// Returns its number for `set_shader`.
+    fn create_shader(&mut self, vertex: &str, fragment: &str) -> Result<usize, String>;
+    /// gm8player: draws with a GameMaker: Studio shader from now on, or with OpenGMK's own again if None
+    fn set_shader(&mut self, shader: Option<usize>);
+    /// gm8player: the location of a uniform (or sampler) in a GameMaker: Studio shader, or -1 if it has none
+    fn shader_uniform(&self, shader: usize, name: &str) -> i32;
+    /// gm8player: sets a uniform of the shader being drawn with. Values are fitted to the uniform's type: missing
+    /// components are zero, and extra ones are left out.
+    fn set_shader_uniform(&mut self, location: i32, values: &[f32]);
+    /// gm8player: gives a sampler of the shader being drawn with a texture (texture_set_stage). The texture is
+    /// sampled whole, so this suits surfaces, which have a texture of their own.
+    fn set_shader_texture(&mut self, location: i32, texture: Option<AtlasRef>);
+
     /// Resizes the rendering target. Usually called when the window has been resized.
     /// The contents of the old framebuffer will be copied to the new one. If `store` is true, the old one
     /// will be stored for later drawing with `draw_stored()`; otherwise, it will be deleted.
@@ -334,6 +348,9 @@ pub trait RendererTrait {
     fn set_colour_blending(&mut self, modulate: bool);
     fn get_blend_mode(&self) -> (BlendType, BlendType);
     fn set_blend_mode(&mut self, src: BlendType, dst: BlendType);
+    /// Which of red, green, blue and alpha drawing writes (gm8player)
+    fn get_colour_mask(&self) -> [bool; 4];
+    fn set_colour_mask(&mut self, mask: [bool; 4]);
     fn get_pixel_interpolation(&self) -> bool;
     fn set_pixel_interpolation(&mut self, lerping: bool);
     fn get_texture_repeat(&self) -> bool;
@@ -583,6 +600,28 @@ impl Renderer {
 
     pub fn delete_sprite(&mut self, atlas_ref: AtlasRef) {
         self.0.delete_sprite(atlas_ref)
+    }
+
+    // gm8player: GameMaker: Studio shaders (see RendererTrait)
+
+    pub fn create_shader(&mut self, vertex: &str, fragment: &str) -> Result<usize, String> {
+        self.0.create_shader(vertex, fragment)
+    }
+
+    pub fn set_shader(&mut self, shader: Option<usize>) {
+        self.0.set_shader(shader)
+    }
+
+    pub fn shader_uniform(&self, shader: usize, name: &str) -> i32 {
+        self.0.shader_uniform(shader, name)
+    }
+
+    pub fn set_shader_uniform(&mut self, location: i32, values: &[f32]) {
+        self.0.set_shader_uniform(location, values)
+    }
+
+    pub fn set_shader_texture(&mut self, location: i32, texture: Option<AtlasRef>) {
+        self.0.set_shader_texture(location, texture)
     }
 
     pub fn check_texture_id(&self, id: i32) -> bool {
@@ -998,6 +1037,14 @@ impl Renderer {
 
     pub fn set_blend_mode(&mut self, src: BlendType, dst: BlendType) {
         self.0.set_blend_mode(src, dst)
+    }
+
+    pub fn get_colour_mask(&self) -> [bool; 4] {
+        self.0.get_colour_mask()
+    }
+
+    pub fn set_colour_mask(&mut self, mask: [bool; 4]) {
+        self.0.set_colour_mask(mask)
     }
 
     pub fn get_pixel_interpolation(&self) -> bool {

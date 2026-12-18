@@ -18,9 +18,20 @@ pub fn play(path: &Path, registry: Option<PathBuf>) -> Result<(), String> {
         crate::game::registry::set_file(registry);
     }
     let mut file = std::fs::read(path).map_err(|e| format!("failed to open '{}': {}", path.display(), e))?;
-    let assets = gm8exe::reader::from_exe(&mut file, None::<fn(&str)>, false, true)
-        .map_err(|e| format!("failed to load '{}' - {}", path.display(), e))?;
-    drop(file);
+    let (assets, gms_data) = match crate::gms::find_data(path, &file) {
+        // A GameMaker: Studio game (see gms.rs)
+        Some(data) => {
+            drop(file);
+            let (assets, data) = crate::gms::load(data)?;
+            (assets, Some(data))
+        },
+        None => {
+            let assets = gm8exe::reader::from_exe(&mut file, None::<fn(&str)>, false, true)
+                .map_err(|e| format!("failed to load '{}' - {}", path.display(), e))?;
+            drop(file);
+            (assets, None)
+        },
+    };
     let absolute_path = path.canonicalize().map_err(|e| format!("failed to resolve game path: {}", e))?;
     let game_args = vec![path.to_string_lossy().into_owned()];
 
@@ -36,6 +47,9 @@ pub fn play(path: &Path, registry: Option<PathBuf>) -> Result<(), String> {
         PlayType::Normal,
     )
     .map_err(|e| format!("failed to launch game: {}", e))?;
+    if let Some(data) = gms_data {
+        crate::gms::attach(&mut game, data)?;
+    }
     // Runtime errors can be ignored, as in GM8 (see game/runtime_errors.rs)
     game.ignore_errors = true;
 

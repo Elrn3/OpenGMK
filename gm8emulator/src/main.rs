@@ -185,8 +185,17 @@ fn xmain() -> i32 {
         println!("loading '{}'...", input);
     }
 
+    // gm8player: GameMaker: Studio games (see gms.rs)
+    let gms = gm8emulator::gms::find_data(file_path, &file).map(gm8emulator::gms::load);
+
+    let mut gms_data = None;
     #[rustfmt::skip]
-    let assets = gm8exe::reader::from_exe(
+    let assets = if let Some(gms) = gms {
+        gms.map(|(assets, data)| {
+            gms_data = Some(data);
+            assets
+        })
+    } else { gm8exe::reader::from_exe(
         &mut file,                              // mut exe: AsRef<[u8]>
         if verbose {                            // logger: Option<Fn(&str)>
             Some(|s: &str| println!("{}", s))
@@ -195,7 +204,7 @@ fn xmain() -> i32 {
         },
         strict,                                 // strict: bool
         multithread,                            // multithread: bool
-    );
+    ).map_err(|e| e.to_string()) };
     let assets = match assets {
         Ok(assets) => assets,
         Err(err) => {
@@ -245,6 +254,12 @@ fn xmain() -> i32 {
             return EXIT_FAILURE;
         },
     };
+    if let Some(data) = gms_data {
+        if let Err(e) = gm8emulator::gms::attach(&mut components, data) {
+            eprintln!("Failed to launch game: {}", e);
+            return EXIT_FAILURE;
+        }
+    }
     // Compatibility tests play like the Android app does: runtime errors can be ignored, as in GM8
     components.ignore_errors = gm8emulator::devtest::config().is_some();
 

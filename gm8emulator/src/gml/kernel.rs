@@ -6927,15 +6927,27 @@ impl Game {
         dialogs::message_text(&self.decode_str(value.repr().as_ref()))
     }
 
+    /// Shows a pop-up box and waits for its answer, the game standing still meanwhile as in GM8. Keys let go of while
+    /// it was up are let go of straight away: GM8 reads keyboard_check_direct from the keyboard at the time, while here
+    /// input is otherwise taken in once a frame. Without this, the signs in I Wanna See The Moon, which check the up
+    /// key directly and show their box from an alarm, would see it still held and show the box a second time.
+    fn ask(&mut self, dialog: Dialog) -> dialogs::Answer {
+        let answer = dialogs::ask(dialog);
+        // Dev tests: keys let go of while the box was up (GM8DEV_KEYS "box:-VK")
+        self.simulated_keys.extend(crate::devtest::take_box_keys());
+        self.process_window_events();
+        answer
+    }
+
     pub fn show_message(&mut self, args: &[Value]) -> gml::Result<Value> {
         let text = expect_args!(args, [any])?;
-        dialogs::ask(Dialog::Message { text: self.dialog_text(&text) });
+        self.ask(Dialog::Message { text: self.dialog_text(&text) });
         Ok(Default::default())
     }
 
     pub fn show_question(&mut self, args: &[Value]) -> gml::Result<Value> {
         let text = expect_args!(args, [any])?;
-        let answer = dialogs::ask(Dialog::Question { text: self.dialog_text(&text) });
+        let answer = self.ask(Dialog::Question { text: self.dialog_text(&text) });
         Ok((answer.button == 1).into())
     }
 
@@ -7027,7 +7039,7 @@ impl Game {
         let buttons = [button1, button2, button3].map(|button| {
             Some(dialogs::button_label(&self.decode_str(button.repr().as_ref()))).filter(|label| !label.is_empty())
         });
-        Ok(f64::from(dialogs::ask(Dialog::Buttons { text, buttons }).button).into())
+        Ok(f64::from(self.ask(Dialog::Buttons { text, buttons }).button).into())
     }
 
     pub fn message_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
@@ -7128,7 +7140,7 @@ impl Game {
         let (text, default) = expect_args!(args, [any, any])?;
         let text = self.dialog_text(&text);
         let default_text = self.decode_str(default.repr().as_ref()).into_owned();
-        let answer = dialogs::ask(Dialog::Input { text, default: default_text, number: true });
+        let answer = self.ask(Dialog::Input { text, default: default_text, number: true });
         // Anything that isn't a number gives the default (0 if the default isn't a number either)
         let default = match default {
             Value::Real(x) => f64::from(x),
@@ -7143,7 +7155,7 @@ impl Game {
         let text = self.dialog_text(&text);
         let default = default.repr();
         let default_text = self.decode_str(default.as_ref()).into_owned();
-        let answer = dialogs::ask(Dialog::Input { text, default: default_text.clone(), number: false });
+        let answer = self.ask(Dialog::Input { text, default: default_text.clone(), number: false });
         if answer.text == default_text {
             // Unchanged: the game gets its own bytes back
             return Ok(default.into())

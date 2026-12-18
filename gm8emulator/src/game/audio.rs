@@ -1,6 +1,6 @@
-mod adpcm;
+pub(crate) mod adpcm;
 pub mod bgm;
-mod dll_audio;
+pub(crate) mod dll_audio;
 pub use dll_audio::find_file;
 pub mod gmfmod;
 mod gsm610;
@@ -214,6 +214,12 @@ impl AudioManager {
         if let Some(recorder) = self.audio_recorder.take() {
             recorder.wait_with_output().expect("audio recorder should close");
         }
+    }
+
+    /// gm8player: somewhere else to play voices, as the DLL re-implementations do (for GameMaker: Studio's audio, see
+    /// gms/audio.rs)
+    pub(crate) fn output(&self) -> dll_audio::Output {
+        dll_audio::Output::new(self.mixer_handle.clone(), self.mixer_sample_rate, self.mixer_channel_count, self.do_output)
     }
 
     pub fn add_mp3(&mut self, file: Box<[u8]>, sound_id: i32) -> Option<Mp3Handle> {

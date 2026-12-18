@@ -384,6 +384,7 @@ dependencies = [
  "glob",
  "gm8exe",
  "gml-parser",
+ "gmsdata",
  "hex",
  "image",
  "imgui",
@@ -419,6 +420,13 @@ name = "gml-parser"
 version = "0.2.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "gmsdata"
+version = "0.1.0"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

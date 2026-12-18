@@ -71,8 +71,19 @@ use std::{
     path::PathBuf,
     process::{Child, Command, Stdio},
     rc::Rc,
+    sync::atomic::{AtomicI32, Ordering},
     time::{Duration, Instant},
 };
+
+/// gm8player: where the game was last drawn in the window (left, top, width, height; all 0 until it is known), for the
+/// touch controls to tell a finger on the game from one beside it (see `on_display`)
+static DISPLAY_RECT: [AtomicI32; 4] = [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)];
+
+/// Whether a point in the window is on the game's picture (Android only; see `Game::display_rect`)
+pub fn on_display(x: i32, y: i32) -> bool {
+    let [left, top, w, h] = [0, 1, 2, 3].map(|i| DISPLAY_RECT[i].load(Ordering::Relaxed));
+    w > 0 && h > 0 && x >= left && y >= top && x < left + w && y < top + h
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum GameClock {
@@ -226,6 +237,9 @@ pub struct Game {
 
     pub play_type: PlayType,
     pub stored_events: VecDeque<replay::Event>,
+
+    /// gm8player: what runs a GameMaker: Studio game's code (see gms/vm.rs)
+    pub gms: Option<Box<crate::gms::vm::Runner>>,
     pub frame_limiter: bool, // whether to limit FPS of gameplay by room_speed
     pub frame_limit_at: usize, // on which frame to start limiting FPS
     pub ffmpeg_recorder: Option<Child>,
@@ -1286,9 +1300,10 @@ impl Game {
         let mut event_holders: [IndexMap<u32, Rc<RefCell<Vec<i32>>>>; 12] = Default::default();
         Self::fill_event_holders(&mut event_holders, &objects);
 
-        // Make list of objects with custom draw events
+        // Make list of objects with custom draw events. gm8player: only the Draw event itself counts (GM8 has no
+        // others); an object with just GameMaker: Studio's Draw GUI event still draws its sprite.
         let custom_draw_objects =
-            event_holders[ev::DRAW].iter().flat_map(|(_, x)| x.borrow().iter().copied().collect::<Vec<_>>()).collect();
+            event_holders[ev::DRAW].get(&0).map(|x| x.borrow().iter().copied().collect()).unwrap_or_default();
 
         renderer.push_atlases(atlases)?;
 
@@ -1405,6 +1420,7 @@ impl Game {
             scaling,
             play_type,
             stored_events: VecDeque::new(),
+            gms: None,
 
             // load_room sets this
             unscaled_width: 0,
@@ -1470,11 +1486,9 @@ impl Game {
         // Refill holder lists
         Self::fill_event_holders(&mut self.event_holders, &self.assets.objects);
 
-        // Make list of objects with custom draw events
-        self.custom_draw_objects = self.event_holders[ev::DRAW]
-            .iter()
-            .flat_map(|(_, x)| x.borrow().iter().copied().collect::<Vec<_>>())
-            .collect();
+        // Make list of objects with custom draw events (only the Draw event itself; see launch)
+        self.custom_draw_objects =
+            self.event_holders[ev::DRAW].get(&0).map(|x| x.borrow().iter().copied().collect()).unwrap_or_default();
     }
 
     fn fill_event_holders(
@@ -1694,6 +1708,24 @@ impl Game {
             self.room.tile_list.insert(tile.clone());
         }
 
+        // Re-add persistent instances, overwriting any in the stored room with the same ID
+        // TODO: these might not be in the right order because InstanceList::remove_as_vec is unordered?
+        let readd_persistent = |list: &mut InstanceList, instances: Vec<Instance>| {
+            for instance in instances {
+                if let Some(i) = list.get_by_instid(instance.id.get()) {
+                    list.mark_deleted(i);
+                }
+                list.insert(instance);
+            }
+        };
+        // GM8 puts them after the new room's instances, and GameMaker: Studio before (gm8player), so they're drawn
+        // first among instances of the same depth: Morning Dew's save menu is drawn over the background of its title,
+        // which is persistent and of the same depth.
+        let mut persistent_instances = Some(persistent_instances);
+        if self.gms.is_some() {
+            readd_persistent(&mut self.room.instance_list, persistent_instances.take().unwrap_or_default());
+        }
+
         // Load all instances in new room, unless they already exist due to persistence
         let mut new_handles: Vec<(usize, &asset::room::Instance)> =
             if is_stored { Vec::new() } else { Vec::with_capacity(room.instances.len()) };
@@ -1725,13 +1757,8 @@ impl Game {
                 }
             }
         }
-        for instance in persistent_instances {
-            // Re-add persistent instances, overwriting any in the stored room with the same ID
-            // TODO: these might not be in the right order because InstanceList::remove_as_vec is unordered?
-            if let Some(i) = self.room.instance_list.get_by_instid(instance.id.get()) {
-                self.room.instance_list.mark_deleted(i);
-            }
-            self.room.instance_list.insert(instance);
+        if let Some(instances) = persistent_instances.take() {
+            readd_persistent(&mut self.room.instance_list, instances);
         }
 
         for (handle, instance) in &new_handles {
@@ -1907,6 +1934,11 @@ impl Game {
 
     /// Runs a frame loop and draws the screen. Exits immediately, without waiting for any FPS limitation.
     pub fn frame(&mut self) -> gml::Result<()> {
+        // gm8player: GameMaker: Studio's audio fades (see gms/kernel.rs)
+        if self.gms.is_some() {
+            self.gms_frame();
+        }
+
         if self.esc_close_game && self.input.keyboard_lastkey() == input::Button::Escape as u8 {
             self.scene_change = Some(SceneChange::End);
             return Ok(());
@@ -2140,6 +2172,12 @@ impl Game {
                 }
             },
             _ => (),
+        }
+        // gm8player: tell the touch controls where the game is drawn (see `on_display`)
+        if let Some((left, top, w, h)) = self.display_rect() {
+            for (slot, value) in DISPLAY_RECT.iter().zip([left, top, w, h]) {
+                slot.store(value, Ordering::Relaxed);
+            }
         }
     }
 
@@ -2548,26 +2586,37 @@ impl Game {
             .expect("ffmpeg recorder should close");
     }
 
-    /// Where a point in the window is in the game's own pixels. On Android the game is scaled to fit the screen
-    /// with its aspect ratio kept (see the renderer's `present`), so touches are mapped back through that;
-    /// elsewhere the window shows the game at its own size.
-    fn window_to_game(&self, x: i32, y: i32) -> (i32, i32) {
+    /// Where the game's picture is in the window: left, top, width and height. On Android the game is scaled to fit
+    /// the screen with its aspect ratio kept, then zoomed as the player chose (see the renderer's `present` and
+    /// zoom.rs); elsewhere the window shows the game at its own size, and there is nothing to work out (`None`).
+    fn display_rect(&self) -> Option<(i32, i32, i32, i32)> {
         if !cfg!(target_os = "android") {
-            return (x, y)
+            return None
         }
         let (window_w, window_h) = (self.window_inner_size.0 as i32, self.window_inner_size.1 as i32);
         let (game_w, game_h) = (self.unscaled_width as i32, self.unscaled_height as i32);
         if window_w <= 0 || window_h <= 0 || game_w <= 0 || game_h <= 0 {
-            return (x, y)
+            return None
         }
         let fitted_w = window_h * game_w / game_h;
-        let (left, top, w, h) = if fitted_w < window_w {
+        let fitted = if fitted_w < window_w {
             ((window_w - fitted_w) / 2, 0, fitted_w, window_h)
         } else {
             let fitted_h = window_w * game_h / game_w;
             (0, (window_h - fitted_h) / 2, window_w, fitted_h)
         };
-        ((x - left) * game_w / w.max(1), (y - top) * game_h / h.max(1))
+        Some(crate::zoom::apply(fitted))
+    }
+
+    /// Where a point in the window is in the game's own pixels (see `display_rect`)
+    fn window_to_game(&self, x: i32, y: i32) -> (i32, i32) {
+        match self.display_rect() {
+            Some((left, top, w, h)) => {
+                let (game_w, game_h) = (self.unscaled_width as i32, self.unscaled_height as i32);
+                ((x - left) * game_w / w.max(1), (y - top) * game_h / h.max(1))
+            },
+            None => (x, y),
+        }
     }
 
     // Gets the mouse position in room coordinates

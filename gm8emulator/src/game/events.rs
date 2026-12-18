@@ -28,6 +28,13 @@ impl Game {
 
     /// Runs an "Other" event on all instances, without thinking about the event holders first.
     pub fn run_other_event(&mut self, event_sub: u32) -> gml::Result<()> {
+        if self.gms.is_some() {
+            // gm8player: GameMaker: Studio runs these object by object too, as GM8 does its other events, instead of
+            // in drawing order. In Heavenly Host's hub, the persistent obj_world's room start must come before
+            // obj_start's (which creates the player) and obj_speed_manager's (which speeds the player up); in
+            // drawing order obj_world comes last, as persistent instances are put back after the room's own.
+            return self.run_object_event(gml::ev::OTHER, event_sub, None)
+        }
         let mut iter = self.room.instance_list.iter_by_drawing();
         while let Some(instance) = iter.next(&self.room.instance_list) {
             self.run_instance_event(gml::ev::OTHER, event_sub, instance, instance, None)?;

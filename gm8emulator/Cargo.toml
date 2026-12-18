@@ -29,6 +29,8 @@ getopts = "0.2"
 getrandom = "0.2"  # 0.3.4
 glob = "0.3"
 gm8exe = { path = "../gm8exe" }
+# gm8player: GameMaker: Studio 1.4 games
+gmsdata = { path = "../gmsdata" }
 gml-parser = { path = "../gml-parser", features = ["runner-serde-derives"] }
 hex = "0.4"
 image = { version = "0.25.6", features = ["bmp", "gif", "ico", "jpeg", "png", "tga", "tiff"], default-features = false }

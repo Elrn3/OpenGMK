@@ -193,20 +193,31 @@ impl PlatformImpl {
 
     pub unsafe fn clean_function_loader() {}
 
-    /// Shows the frame. Blocks while the app is in the background or has no surface.
-    pub unsafe fn swap_buffers(&mut self) {
+    /// Shows the frame and returns true. Blocks while the app is in the background or has no surface. If the player
+    /// zooms while the game is paused (see zoom.rs), returns false without showing anything: the frame is then drawn
+    /// again in its new place and shown with `show_paused`, and drawn once more before this is called again.
+    pub unsafe fn swap_buffers(&mut self) -> bool {
         let mut state = android::surface();
         loop {
             if state.generation != self.generation {
                 self.switch_surface(&mut state);
             }
             if state.paused || self.surface.is_null() {
+                if !self.surface.is_null() && crate::zoom::take_redraw() {
+                    return false
+                }
                 state = android::wait_surface_change(state, None);
                 continue
             }
             break
         }
         drop(state);
+        self.show_paused();
+        true
+    }
+
+    /// Shows what was drawn, even while the game is paused (see `swap_buffers`)
+    pub unsafe fn show_paused(&mut self) {
         // This can fail if the surface was destroyed just now; the next frame switches to the new one.
         if eglSwapBuffers(self.display, self.surface) == 0 {
             use std::sync::atomic::{AtomicU32, Ordering};

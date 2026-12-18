@@ -36,6 +36,8 @@ pub enum Instruction {
     With { target: Node, body: Box<[Instruction]> },
     GlobalVar { fields: Vec<usize> },
     RuntimeError { error: Error },
+    /// gm8player: runs a piece of a GameMaker: Studio game's code (see gms/vm.rs)
+    Gms { code: usize },
 }
 
 /// Node representing one value in an expression.
@@ -262,6 +264,7 @@ impl fmt::Debug for Instruction {
             Instruction::With { target, body } => write!(f, "With({:?}, {:?})", target, body),
             Instruction::GlobalVar { fields } => write!(f, "GlobalVar({:?})", fields),
             Instruction::RuntimeError { error } => write!(f, "RuntimeError({:?})", error),
+            Instruction::Gms { code } => write!(f, "Gms({})", code),
         }
     }
 }
@@ -598,6 +601,7 @@ impl Game {
                 }
             },
             Instruction::RuntimeError { error } => return Err(error.clone()),
+            Instruction::Gms { code } => self.gms_execute(*code, context)?,
         }
 
         Ok(ReturnType::Normal)

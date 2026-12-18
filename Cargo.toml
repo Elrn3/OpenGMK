@@ -7,6 +7,8 @@ members = [
     "gm8decompiler",
     "gml-parser",
     "gm8exe",
+    # gm8player: GameMaker: Studio 1.4 games
+    "gmsdata",
 ]
 
 # gm8player: local forks of the window and audio libraries, with Android support added

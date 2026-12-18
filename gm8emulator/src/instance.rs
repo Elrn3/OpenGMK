@@ -81,6 +81,9 @@ pub struct Instance {
     pub bbox_is_stale: Cell<bool>,
 
     pub fields: RefCell<HashMap<usize, Field>>,
+    /// gm8player: the variables of a GameMaker: Studio game (see gms/vm.rs). Not saved in savestates.
+    #[serde(skip)]
+    pub gms_vars: RefCell<HashMap<u32, crate::gms::vm::Var>>,
     pub alarms: RefCell<HashMap<u32, i32>>,
 
     pub parents: Rc<RefCell<HashSet<i32>>>,
@@ -192,6 +195,7 @@ impl Instance {
             bbox_bottom: Cell::new(BBOX_DEFAULT),
             bbox_is_stale: Cell::new(true),
             fields: RefCell::new(HashMap::new()),
+            gms_vars: RefCell::new(HashMap::new()),
             alarms: RefCell::new(HashMap::new()),
         }
     }

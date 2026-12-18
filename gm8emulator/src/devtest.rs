@@ -5,17 +5,20 @@
 //!   GM8DEV_SHOT_DIR    directory for the PNG files (default: current directory)
 //!   GM8DEV_EXIT        exit the game after this many frames
 //!   GM8DEV_KEYS        scripted input, comma-separated "FRAME:+VK" (press) / "FRAME:-VK" (release), VK as decimal
+//!                      ("box:-VK" lets go of a key while the next pop-up box is up)
 //!                      virtual-key code, e.g. "100:+16,104:-16" taps Shift at frame 100. Also "FRAME:@X;Y" moves
 //!                      the mouse (window coordinates) and "FRAME:+M1" / "FRAME:-M1" presses / releases a mouse
 //!                      button (1 left, 2 right, 3 middle). "FRAME:close" closes the window, and "FRAME:quit"
 //!                      quits like the Android app: Esc, then close
 //!   GM8DEV_DUMMY_DLLS  if set, every DLL call returns a dummy value instead of running the DLL
 //!                      (simulates a platform such as Android where Windows DLLs cannot run)
-//!   GM8DEV_LOG_AUDIO   if set, calls to audio DLLs (supersound etc.) are logged too
+//!   GM8DEV_LOG_AUDIO   if set, calls to audio DLLs (supersound etc.) are logged too, and so are the sounds a
+//!                      GameMaker: Studio game plays
 //!   GM8DEV_AUDIO_DUMP  file to write the mixed audio to (raw f32) instead of playing it
 //!   GM8DEV_TRACE       comma-separated names of GML functions whose calls are logged with their arguments and
 //!                      result, e.g. "room_goto,file_bin_read_byte"
 //!   GM8DEV_GOTO        "FRAME:ROOM" goes to a room (by name or number) at that frame, to test a part of a game
+//!   GM8DEV_GOTO_DROP   an object (by name) whose instances aren't taken along by GM8DEV_GOTO, e.g. the player
 //!   GM8DEV_DUMP_GML    file to write all of the game's GML to (scripts, events, timelines, creation code, with the
 //!                      positions of the room instances that have creation code), as the game's own bytes, to find
 //!                      out why a game misbehaves. Only for local debugging: the dump is the game author's work and
@@ -54,6 +57,14 @@ pub fn take_wait_key() -> Option<u8> {
 
 /// GM8DEV_ANSWERS: the answers to the next pop-up boxes
 static ANSWERS: Mutex<Option<VecDeque<String>>> = Mutex::new(None);
+
+/// GM8DEV_KEYS "box:+VK" / "box:-VK": keys pressed or let go of while the next pop-up box is up
+static BOX_KEYS: Mutex<Vec<(bool, u8)>> = Mutex::new(Vec::new());
+
+/// The keys pressed or let go of while this pop-up box was up (see BOX_KEYS)
+pub fn take_box_keys() -> Vec<(bool, u8)> {
+    BOX_KEYS.lock().map(|mut keys| std::mem::take(&mut *keys)).unwrap_or_default()
+}
 
 /// The answer to this pop-up box (GM8DEV_ANSWERS), if there is one left.
 pub fn take_dialog_answer() -> Option<String> {
@@ -111,6 +122,29 @@ pub fn trace_call(address: usize, args: &[crate::gml::Value], result: &crate::gm
         Ok(v) => eprintln!("[trace] f{} {}{:?} = {:?}", frame, name, args, v),
         Err(e) => eprintln!("[trace] f{} {}{:?} = ERROR {}", frame, name, args, e),
     }
+}
+
+/// GM8DEV_TRACE for GameMaker: Studio games, whose bytecode calls functions by name
+static TRACE_NAMES: OnceLock<Option<BTreeSet<String>>> = OnceLock::new();
+
+/// The names in GM8DEV_TRACE, if it's set
+#[inline]
+pub fn trace_names() -> Option<&'static BTreeSet<String>> {
+    TRACE_NAMES
+        .get_or_init(|| {
+            let names = std::env::var("GM8DEV_TRACE").ok()?;
+            Some(names.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
+        })
+        .as_ref()
+}
+
+/// Logs a call made by a GameMaker: Studio game's bytecode (at most 20000 lines, shared with `trace_call`)
+pub fn trace_gms_call(name: &str, args: &dyn std::fmt::Debug, result: &dyn std::fmt::Debug) {
+    if TRACE_LINES.fetch_add(1, Ordering::Relaxed) >= 20_000 {
+        return
+    }
+    let frame = FRAME.load(Ordering::Relaxed) + 1;
+    eprintln!("[trace] f{} {}{:?} = {:?}", frame, name, args, result);
 }
 
 pub struct Config {
@@ -173,6 +207,14 @@ fn load() -> Option<Config> {
     let mut key_map: BTreeMap<u64, Vec<Input>> = BTreeMap::new();
     for item in keys.iter().flat_map(|s| s.split(',')) {
         let Some((frame, action)) = item.trim().split_once(':') else { continue };
+        if frame.trim().eq_ignore_ascii_case("box") {
+            // Keys let go of (or pressed) while the next pop-up box is up, as a player does while reading it
+            let action = action.trim();
+            if let Ok(vk) = action.get(1..).unwrap_or_default().parse::<u8>() {
+                BOX_KEYS.lock().unwrap().push((action.starts_with('+'), vk));
+            }
+            continue
+        }
         let Ok(frame) = frame.trim().parse::<u64>() else { continue };
         let action = action.trim();
         let input = if action.eq_ignore_ascii_case("close") {
@@ -214,7 +256,7 @@ fn load() -> Option<Config> {
 static DLL_CALLS_LOGGED: AtomicU64 = AtomicU64::new(0);
 
 /// GM8DEV_LOG_AUDIO: also log calls to the audio DLLs, which are left out by default because games call them a lot.
-fn log_audio_calls() -> bool {
+pub fn log_audio_calls() -> bool {
     static LOG_AUDIO: OnceLock<bool> = OnceLock::new();
     *LOG_AUDIO.get_or_init(|| std::env::var_os("GM8DEV_LOG_AUDIO").is_some())
 }
@@ -249,7 +291,22 @@ pub fn before_frame(game: &mut Game) {
                 found.map(|i| i as i32)
             });
             match id {
-                Some(id) => game.scene_change = Some(crate::game::SceneChange::Room(id)),
+                Some(id) => {
+                    // GM8DEV_GOTO_DROP: an object (such as the player) whose instances are left behind, so that the
+                    // room makes its own instead of getting one placed for another room
+                    if let Ok(drop) = std::env::var("GM8DEV_GOTO_DROP") {
+                        let name = drop.trim().as_bytes();
+                        let objects = &game.assets.objects;
+                        if let Some(object) = objects.iter().position(|o| o.as_ref().map_or(false, |o| o.name.as_ref() == name)) {
+                            let mut iter = game.room.instance_list.iter_by_object(object as i32);
+                            while let Some(handle) = iter.next(&game.room.instance_list) {
+                                game.room.instance_list.get(handle).persistent.set(false);
+                                game.room.instance_list.mark_deleted(handle);
+                            }
+                        }
+                    }
+                    game.scene_change = Some(crate::game::SceneChange::Room(id))
+                },
                 None => eprintln!("[devtest] GM8DEV_GOTO: no room {}", room),
             }
         }
@@ -413,6 +470,21 @@ pub fn dump_gml(assets: &gm8exe::GameAssets) {
             let _ = writeln!(out, "==== room {} {}", i, room.name);
             out.extend_from_slice(&room.creation_code.0);
             out.push(b'\n');
+            // Where each object's instances are, to find places to test (blocks and other common ones counted only)
+            let mut placed: BTreeMap<i32, Vec<(i32, i32)>> = BTreeMap::new();
+            for instance in room.instances.iter() {
+                placed.entry(instance.object).or_default().push((instance.x, instance.y));
+            }
+            for (object, spots) in placed {
+                let name = assets.objects.get(object as usize).and_then(|o| o.as_ref()).map_or("?".into(), |o| {
+                    String::from_utf8_lossy(&o.name.0).into_owned()
+                });
+                if spots.len() > 8 {
+                    let _ = writeln!(out, "--- placed {} x{}", name, spots.len());
+                } else {
+                    let _ = writeln!(out, "--- placed {} at {:?}", name, spots);
+                }
+            }
             for instance in room.instances.iter().filter(|inst| !inst.creation_code.0.is_empty()) {
                 let _ = writeln!(
                     out,
@@ -422,6 +494,34 @@ pub fn dump_gml(assets: &gm8exe::GameAssets) {
                 out.extend_from_slice(&instance.creation_code.0);
                 out.push(b'\n');
             }
+        }
+    }
+    for (i, sound) in assets.sounds.iter().enumerate() {
+        if let Some(sound) = sound {
+            let _ = writeln!(
+                out,
+                "==== sound {} {} kind {} ext {} source {} bytes {} volume {} pan {} preload {} {} {}",
+                i,
+                String::from_utf8_lossy(&sound.name.0),
+                sound.kind as u32,
+                String::from_utf8_lossy(&sound.extension.0),
+                String::from_utf8_lossy(&sound.source.0),
+                sound.data.as_ref().map_or(0, |d| d.len()),
+                sound.volume,
+                sound.pan,
+                sound.preload,
+                // A WAV file's format: tag (1 PCM, 2 MS ADPCM, 0x11 IMA ADPCM, 0x55 MP3...), channels, rate and bits
+                sound.data.as_ref().and_then(|d| d.windows(4).position(|w| w == b"fmt ").map(|at| (d, at + 8))).filter(|(d, at)| d.len() >= at + 16).map_or(String::new(), |(d, at)| {
+                    let u16_at = |i: usize| u16::from_le_bytes([d[at + i], d[at + i + 1]]);
+                    let rate = u32::from_le_bytes([d[at + 4], d[at + 5], d[at + 6], d[at + 7]]);
+                    format!("fmt tag {:#x} ch {} rate {} bits {}", u16_at(0), u16_at(2), rate, u16_at(14))
+                }),
+                // What the ADPCM decoder makes of it: its length and loudest sample
+                sound.data.as_ref().and_then(|d| crate::game::audio::adpcm::to_pcm_wav(d)).map_or(String::new(), |pcm| {
+                    let peak = pcm.get(44..).unwrap_or_default().chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().unwrap_or(0);
+                    format!("-> pcm {} bytes, peak {}", pcm.len(), peak)
+                }),
+            );
         }
     }
     let _ = writeln!(out, "==== room order {:?}", assets.room_order);

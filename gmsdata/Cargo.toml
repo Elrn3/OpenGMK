@@ -1,0 +1,11 @@
+[package]
+name = "gmsdata"
+version = "0.1.0"
+authors = ["The OpenGMK Project Developers"]
+description = "Reader for the data files (data.win) of GameMaker: Studio 1.x games"
+license = "GPL-2.0-only"
+edition = "2021"
+rust-version = "1.77"
+
+[dependencies]
+memchr = "2.7" # Unlicense OR MIT

@@ -8,7 +8,14 @@ use crate::{
 };
 use ramen::{connection::Connection, window::Window};
 use rect_packer::DensePacker;
-use std::{any::Any, collections::HashMap, f64::consts::PI, ffi::CStr, mem::{offset_of, size_of}, ptr};
+use std::{
+    any::Any,
+    collections::HashMap,
+    f64::consts::PI,
+    ffi::{CStr, CString},
+    mem::{offset_of, size_of},
+    ptr,
+};
 
 /// Auto-generated OpenGL bindings from gl_generator
 pub mod gl {
@@ -140,6 +147,9 @@ struct RenderState {
     blend_mode: (BlendType, BlendType),
     write_depth: bool,
     culling: bool,
+    /// Which of red, green, blue and alpha drawing writes (gm8player, for GameMaker: Studio's
+    /// draw_set_colour_write_enable). Clears and showing the frame write all four, as in Direct3D.
+    colour_mask: [bool; 4],
 }
 
 impl Default for RenderState {
@@ -164,6 +174,7 @@ impl Default for RenderState {
             depth_test: false.into(),
             write_depth: false,
             culling: false,
+            colour_mask: [true; 4],
             fog_enabled: GLBool::False,
             fog_begin: 0.0,
             fog_end: 0.0,
@@ -208,6 +219,18 @@ impl RenderState {
     }
 }
 
+
+/// gm8player: a GameMaker: Studio shader compiled for this renderer (see gms/shaders.rs)
+struct CustomShader {
+    program: GLuint,
+    /// Each active uniform's type and array size, by location
+    uniforms: HashMap<GLint, (GLenum, GLint)>,
+    /// The uniforms' locations by name (arrays without "[0]")
+    names: HashMap<String, GLint>,
+    /// The texture units given to sampler uniforms by texture_set_stage, by location. Unit 0 is the texture being
+    /// drawn (gm_BaseTexture).
+    units: HashMap<GLint, GLuint>,
+}
 pub struct RendererImpl {
     imp: native_gl::PlatformImpl,
     gl: gl::Gl,
@@ -248,6 +271,12 @@ pub struct RendererImpl {
     /// that query is a needless round trip, and the Android emulator's GL ES driver raises a bogus
     /// GL_INVALID_FRAMEBUFFER_OPERATION for it.
     viewport: [GLint; 4],
+
+    /// gm8player: OpenGMK's own shader program, and GameMaker: Studio's shaders (see gms/shaders.rs) with the one
+    /// being drawn with, if any
+    program: GLuint,
+    custom_shaders: Vec<CustomShader>,
+    custom_shader: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -439,6 +468,45 @@ impl ShapeBuilder {
 // the process termination time - but can be quite useful for Debug ones.
 
 impl RendererImpl {
+    /// Lets the next GL calls write all four channels whatever drawing's colour mask is, for clears and for showing
+    /// the frame (gm8player). `restore_colour_mask` puts drawing's back.
+    fn unmask_colour(&self) {
+        if self.queue_render_state.colour_mask != [true; 4] {
+            unsafe { self.gl.ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) }
+        }
+    }
+
+    fn restore_colour_mask(&self) {
+        let [r, g, b, a] = self.queue_render_state.colour_mask;
+        if [r, g, b, a] != [true; 4] {
+            unsafe { self.gl.ColorMask(r as _, g as _, b as _, a as _) }
+        }
+    }
+
+    /// Fills all of a framebuffer (a surface) with a colour, leaving what's being drawn to as it was (gm8player)
+    fn clear_framebuffer(&self, fbo: GLuint, rgba: [f32; 4]) {
+        unsafe {
+            let mut prev_draw_fbo = 0;
+            self.gl.GetIntegerv(gl::DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
+            let mut prev_clear = [0.0f32; 4];
+            self.gl.GetFloatv(gl::COLOR_CLEAR_VALUE, prev_clear.as_mut_ptr());
+            let scissor = self.gl.IsEnabled(gl::SCISSOR_TEST) != gl::FALSE;
+            self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, fbo);
+            // The scissor box is the view's, and limits clears too
+            self.gl.Disable(gl::SCISSOR_TEST);
+            self.unmask_colour();
+            self.gl.ClearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
+            self.gl.Clear(gl::COLOR_BUFFER_BIT);
+            self.restore_colour_mask();
+            self.gl.ClearColor(prev_clear[0], prev_clear[1], prev_clear[2], prev_clear[3]);
+            if scissor {
+                self.gl.Enable(gl::SCISSOR_TEST);
+            }
+            self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, prev_draw_fbo as _);
+            assert_eq!(self.gl.GetError(), 0);
+        }
+    }
+
     pub fn new(options: &RendererOptions, connection: &Connection, window: &Window, clear_colour: Colour) -> Result<Self, String> {
         unsafe {
             let imp = native_gl::PlatformImpl::new(connection, window)?;
@@ -687,6 +755,10 @@ impl RendererImpl {
                 tex_sizes: HashMap::new(),
                 viewport: [0, 0, options.size.0 as _, options.size.1 as _],
 
+                program,
+                custom_shaders: Vec::new(),
+                custom_shader: None,
+
                 gl,
             };
             // Make the GL viewport match the one recorded above
@@ -737,6 +809,46 @@ impl RendererImpl {
         }
     }
 
+    /// Copies the finished frame to the window's back buffer, at (`w_x`, `w_y`) and `w_w` by `w_h` pixels in it, on
+    /// black. Part of `present`.
+    unsafe fn blit_to_window(&mut self, fb_width: GLint, fb_height: GLint, (w_x, w_y, w_w, w_h): (i32, i32, i32, i32)) {
+        // On Intel, glBlitFrameBuffer just does nothing if the scissor box is too big, which it
+        // very well could be. So just disable the scissor test for now.
+        self.gl.Disable(gl::SCISSOR_TEST);
+
+        // Remember old framebuffer so we can rebind it after we're done
+        let mut fb_old = 0;
+        self.gl.GetIntegerv(gl::DRAW_FRAMEBUFFER_BINDING, &mut fb_old);
+        assert_eq!(self.gl.GetError(), 0);
+
+        // Draw framebuffer to screen
+        self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, 0);
+        assert_eq!(self.gl.GetError(), 0);
+        self.clear_view((0.0, 0.0, 0.0).into(), 1.0); // to avoid weird strobe lights (???)
+        assert_eq!(self.gl.GetError(), 0);
+        self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, self.framebuffer.fbo);
+        assert_eq!(self.gl.GetError(), 0);
+        self.gl.BlitFramebuffer(
+            0,
+            fb_height,
+            fb_width,
+            0,
+            w_x,
+            w_y,
+            w_x + w_w,
+            w_y + w_h,
+            gl::COLOR_BUFFER_BIT,
+            if self.next_render_state.interpolate_pixels.into() { gl::LINEAR } else { gl::NEAREST },
+        );
+        assert_eq!(self.gl.GetError(), 0);
+        self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, fb_old as u32);
+        assert_eq!(self.gl.GetError(), 0);
+
+        self.gl.Enable(gl::SCISSOR_TEST);
+
+        assert_eq!(self.gl.GetError(), 0);
+    }
+
     fn setup_frame(&mut self, clear_colour: Colour) {
         unsafe {
             // get framebuffer size
@@ -776,6 +888,7 @@ impl RendererImpl {
             let depth_test = self.next_render_state.depth_test;
             let write_depth = self.next_render_state.write_depth;
             let culling = self.next_render_state.culling;
+            let colour_mask = self.next_render_state.colour_mask;
             unsafe {
                 if old_render_state.alpha_blending != alpha_blending {
                     if alpha_blending.into() {
@@ -801,6 +914,10 @@ impl RendererImpl {
                     } else {
                         self.gl.Disable(gl::CULL_FACE);
                     }
+                }
+                if old_render_state.colour_mask != colour_mask {
+                    let [r, g, b, a] = colour_mask;
+                    self.gl.ColorMask(r as _, g as _, b as _, a as _);
                 }
                 if old_render_state.write_depth != write_depth {
                     self.gl.DepthMask(write_depth as _);
@@ -1086,6 +1203,194 @@ impl RendererTrait for RendererImpl {
         }
     }
 
+    fn create_shader(&mut self, vertex: &str, fragment: &str) -> Result<usize, String> {
+        unsafe {
+            let gl = &self.gl;
+            let compile = |kind: GLenum, name: &str, source: &str| -> Result<GLuint, String> {
+                let shader = gl.CreateShader(kind);
+                let source = format!("{}\0", source);
+                set_shader_source(gl, shader, source.as_bytes());
+                gl.CompileShader(shader);
+                let mut success = gl::FALSE as GLint;
+                gl.GetShaderiv(shader, gl::COMPILE_STATUS, &mut success);
+                if success != gl::TRUE as GLint {
+                    let log = shader_info_log(gl, name, shader);
+                    gl.DeleteShader(shader);
+                    return Err(log)
+                }
+                Ok(shader)
+            };
+            let vertex = compile(gl::VERTEX_SHADER, "vertex", vertex)?;
+            let fragment = match compile(gl::FRAGMENT_SHADER, "fragment", fragment) {
+                Ok(shader) => shader,
+                Err(e) => {
+                    gl.DeleteShader(vertex);
+                    return Err(e)
+                },
+            };
+            let program = gl.CreateProgram();
+            gl.AttachShader(program, vertex);
+            gl.AttachShader(program, fragment);
+            // The same places as OpenGMK's own attributes (see gms/shaders.rs for the gm8p_ ones)
+            for (location, name) in [
+                (0, "in_Position"),
+                (1, "in_Colour"),
+                (2, "gm8p_tex_coord"),
+                (3, "in_Normal"),
+                (4, "gm8p_atlas_xywh"),
+            ] {
+                let name = CString::new(name).unwrap();
+                gl.BindAttribLocation(program, location, name.as_ptr());
+            }
+            gl.LinkProgram(program);
+            gl.DeleteShader(vertex);
+            gl.DeleteShader(fragment);
+            let mut success = gl::FALSE as GLint;
+            gl.GetProgramiv(program, gl::LINK_STATUS, &mut success);
+            if success != gl::TRUE as GLint {
+                let mut info_len: GLint = 0;
+                gl.GetProgramiv(program, gl::INFO_LOG_LENGTH, &mut info_len);
+                let mut info = vec![0u8; info_len.max(1) as usize];
+                gl.GetProgramInfoLog(program, info_len.max(1), ptr::null_mut(), info.as_mut_ptr().cast());
+                gl.DeleteProgram(program);
+                let end = info.iter().position(|&b| b == 0).unwrap_or(info.len());
+                return Err(format!("Failed to link shaders:\n{}", String::from_utf8_lossy(&info[..end])))
+            }
+
+            // The matrices come from OpenGMK's render state, which is at binding 1 (see `new`)
+            let block = gl.GetUniformBlockIndex(program, b"RenderState\0".as_ptr().cast());
+            if block != u32::MAX {
+                gl.UniformBlockBinding(program, block, 1);
+            }
+
+            let mut count: GLint = 0;
+            gl.GetProgramiv(program, gl::ACTIVE_UNIFORMS, &mut count);
+            let mut uniforms = HashMap::new();
+            let mut names = HashMap::new();
+            for i in 0..count.max(0) as GLuint {
+                let mut name = [0u8; 256];
+                let (mut len, mut size, mut kind): (GLsizei, GLint, GLenum) = (0, 0, 0);
+                gl.GetActiveUniform(program, i, 256, &mut len, &mut size, &mut kind, name.as_mut_ptr().cast());
+                let mut name = String::from_utf8_lossy(&name[..len.clamp(0, 256) as usize]).into_owned();
+                if name.ends_with("[0]") {
+                    name.truncate(name.len() - 3);
+                }
+                let Ok(cname) = CString::new(name.clone()) else { continue };
+                let location = gl.GetUniformLocation(program, cname.as_ptr());
+                if location >= 0 {
+                    uniforms.insert(location, (kind, size));
+                    names.insert(name, location);
+                }
+            }
+
+            // gm_BaseTexture is the texture being drawn, which is on unit 0
+            gl.UseProgram(program);
+            if let Some(&location) = names.get("gm_BaseTexture") {
+                gl.Uniform1i(location, 0);
+            }
+            gl.UseProgram(self.custom_shader.map_or(self.program, |i| self.custom_shaders[i].program));
+            match gl.GetError() {
+                0 => (),
+                err => {
+                    gl.DeleteProgram(program);
+                    return Err(format!("OpenGL error {} while setting up the shader", err))
+                },
+            }
+            self.custom_shaders.push(CustomShader { program, uniforms, names, units: HashMap::new() });
+            Ok(self.custom_shaders.len() - 1)
+        }
+    }
+
+    fn set_shader(&mut self, shader: Option<usize>) {
+        let shader = shader.filter(|&i| i < self.custom_shaders.len());
+        if shader != self.custom_shader {
+            // What's waiting was meant for the old shader
+            self.flush_queue();
+            self.custom_shader = shader;
+            let program = shader.map_or(self.program, |i| self.custom_shaders[i].program);
+            unsafe {
+                self.gl.UseProgram(program);
+            }
+        }
+    }
+
+    fn shader_uniform(&self, shader: usize, name: &str) -> i32 {
+        self.custom_shaders.get(shader).and_then(|s| s.names.get(name)).copied().unwrap_or(-1)
+    }
+
+    fn set_shader_uniform(&mut self, location: i32, values: &[f32]) {
+        let Some(&(kind, size)) = self.custom_shader.and_then(|i| self.custom_shaders[i].uniforms.get(&location))
+        else {
+            return
+        };
+        // Components per element, and whether they're ints (bools can be set either way)
+        let (n, int) = match kind {
+            gl::FLOAT => (1, false),
+            gl::FLOAT_VEC2 => (2, false),
+            gl::FLOAT_VEC3 => (3, false),
+            gl::FLOAT_VEC4 | gl::FLOAT_MAT2 => (4, false),
+            gl::FLOAT_MAT3 => (9, false),
+            gl::FLOAT_MAT4 => (16, false),
+            gl::INT | gl::BOOL | gl::SAMPLER_2D | gl::SAMPLER_CUBE => (1, true),
+            gl::INT_VEC2 | gl::BOOL_VEC2 => (2, true),
+            gl::INT_VEC3 | gl::BOOL_VEC3 => (3, true),
+            gl::INT_VEC4 | gl::BOOL_VEC4 => (4, true),
+            _ => return,
+        };
+        let count = ((values.len() + n - 1) / n).clamp(1, size.max(1) as usize);
+        let mut padded = values.to_vec();
+        padded.resize(count * n, 0.0);
+        self.flush_queue();
+        let count = count as GLsizei;
+        unsafe {
+            if int {
+                let ints: Vec<GLint> = padded.iter().map(|&v| v as GLint).collect();
+                match n {
+                    1 => self.gl.Uniform1iv(location, count, ints.as_ptr()),
+                    2 => self.gl.Uniform2iv(location, count, ints.as_ptr()),
+                    3 => self.gl.Uniform3iv(location, count, ints.as_ptr()),
+                    _ => self.gl.Uniform4iv(location, count, ints.as_ptr()),
+                }
+            } else {
+                match kind {
+                    gl::FLOAT_MAT2 => self.gl.UniformMatrix2fv(location, count, gl::FALSE, padded.as_ptr()),
+                    gl::FLOAT_MAT3 => self.gl.UniformMatrix3fv(location, count, gl::FALSE, padded.as_ptr()),
+                    gl::FLOAT_MAT4 => self.gl.UniformMatrix4fv(location, count, gl::FALSE, padded.as_ptr()),
+                    _ => match n {
+                        1 => self.gl.Uniform1fv(location, count, padded.as_ptr()),
+                        2 => self.gl.Uniform2fv(location, count, padded.as_ptr()),
+                        3 => self.gl.Uniform3fv(location, count, padded.as_ptr()),
+                        _ => self.gl.Uniform4fv(location, count, padded.as_ptr()),
+                    },
+                }
+            }
+        }
+    }
+
+    fn set_shader_texture(&mut self, location: i32, texture: Option<AtlasRef>) {
+        let Some(index) = self.custom_shader else { return };
+        if !self.custom_shaders[index].uniforms.contains_key(&location) {
+            return
+        }
+        let texture_id = texture
+            .and_then(|t| self.get_rect(t))
+            .and_then(|rect| self.texture_ids.get(rect.atlas_id as usize).copied().flatten());
+        let units = &mut self.custom_shaders[index].units;
+        let next = units.len() as GLuint + 1;
+        let unit = *units.entry(location).or_insert(next);
+        // OpenGL ES 3.0 promises 16 units for fragment shaders
+        if unit >= 16 {
+            return
+        }
+        self.flush_queue();
+        unsafe {
+            self.gl.ActiveTexture(gl::TEXTURE0 + unit);
+            self.gl.BindTexture(gl::TEXTURE_2D, texture_id.unwrap_or(0));
+            self.gl.ActiveTexture(gl::TEXTURE0);
+            self.gl.Uniform1i(location, unit as GLint);
+        }
+    }
+
     fn delete_sprite(&mut self, atlas_ref: AtlasRef) {
         // this only deletes sprites created with upload_sprite
         self.flush_queue();
@@ -1142,14 +1447,10 @@ impl RendererTrait for RendererImpl {
     fn create_sprite_colour(&mut self, width: i32, height: i32, col: Colour) -> Result<AtlasRef, String> {
         let atlas_ref = self.create_surface(width, height, false)?;
         if let Some(rect) = self.get_rect(atlas_ref) {
-            unsafe {
-                let mut prev_read_fbo = 0;
-                self.gl.GetIntegerv(gl::READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
-                self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, self.fbo_ids[rect.atlas_id as usize].unwrap());
-                self.gl.ClearColor(col.r as f32, col.g as f32, col.b as f32, 1.0);
-                self.gl.Clear(gl::COLOR_BUFFER_BIT);
-                self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, prev_read_fbo as _);
-            }
+            // glClear clears the draw framebuffer, so binding the surface as the read one (as this did) cleared
+            // whatever was being drawn to instead (gm8player)
+            let fbo = self.fbo_ids[rect.atlas_id as usize].unwrap();
+            self.clear_framebuffer(fbo, [col.r as f32, col.g as f32, col.b as f32, 1.0]);
         }
         Ok(atlas_ref)
     }
@@ -1232,6 +1533,11 @@ impl RendererTrait for RendererImpl {
             self.gl.BindTexture(gl::TEXTURE_2D, prev_tex2d as _);
             self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, prev_fbo as _);
             assert_eq!(self.gl.GetError(), 0);
+
+            // What a new texture holds is undefined in OpenGL. Drivers on Windows give a clear one, and games that
+            // draw a new surface without clearing it first rely on that, but phones' GPUs can hand back memory
+            // that held something else: Escape The Manor's hub was covered in black blocks on a Pixel 7 (gm8player)
+            self.clear_framebuffer(fbo, [0.0; 4]);
         }
         let id = self.texture_rects.len() as i32;
         self.texture_rects.push(Some(AtlasRect {
@@ -2203,6 +2509,15 @@ impl RendererTrait for RendererImpl {
         self.render_state_updated = true;
     }
 
+    fn get_colour_mask(&self) -> [bool; 4] {
+        self.next_render_state.colour_mask
+    }
+
+    fn set_colour_mask(&mut self, mask: [bool; 4]) {
+        self.next_render_state.colour_mask = mask;
+        self.render_state_updated = true;
+    }
+
     fn get_pixel_interpolation(&self) -> bool {
         self.next_render_state.interpolate_pixels.into()
     }
@@ -2327,20 +2642,24 @@ impl RendererTrait for RendererImpl {
 
     fn clear_view(&mut self, colour: Colour, alpha: f64) {
         self.flush_queue();
+        self.unmask_colour();
         unsafe {
             self.gl.ClearColor(colour.r as f32, colour.g as f32, colour.b as f32, alpha as f32);
             self.gl.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
             assert_eq!(self.gl.GetError(), 0);
         }
+        self.restore_colour_mask();
     }
 
     fn clear_view_no_zbuf(&mut self, colour: Colour, alpha: f64) {
         self.flush_queue();
+        self.unmask_colour();
         unsafe {
             self.gl.ClearColor(colour.r as f32, colour.g as f32, colour.b as f32, alpha as f32);
             self.gl.Clear(gl::COLOR_BUFFER_BIT);
             assert_eq!(self.gl.GetError(), 0);
         }
+        self.restore_colour_mask();
     }
 
     fn clear_zbuf(&mut self) {
@@ -2517,6 +2836,7 @@ impl RendererTrait for RendererImpl {
         unsafe {
             // Finish drawing frame
             self.flush_queue();
+            self.unmask_colour();
 
             // Get framebuffer size
             self.gl.BindTexture(gl::TEXTURE_2D, self.framebuffer.texture);
@@ -2554,50 +2874,38 @@ impl RendererTrait for RendererImpl {
                 Scaling::Full => (0, 0, window_width, window_height),
             };
 
-            // On Intel, glBlitFrameBuffer just does nothing if the scissor box is too big, which it
-            // very well could be. So just disable the scissor test for now.
-            self.gl.Disable(gl::SCISSOR_TEST);
-
-            // Remember old framebuffer so we can rebind it after we're done
-            let mut fb_old = 0;
-            self.gl.GetIntegerv(gl::DRAW_FRAMEBUFFER_BINDING, &mut fb_old);
-            assert_eq!(self.gl.GetError(), 0);
-
-            // Draw framebuffer to screen
-            self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, 0);
-            assert_eq!(self.gl.GetError(), 0);
-            self.clear_view((0.0, 0.0, 0.0).into(), 1.0); // to avoid weird strobe lights (???)
-            assert_eq!(self.gl.GetError(), 0);
-            self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, self.framebuffer.fbo);
-            assert_eq!(self.gl.GetError(), 0);
-            self.gl.BlitFramebuffer(
-                0,
-                fb_height,
-                fb_width,
-                0,
-                w_x,
-                w_y,
-                w_x + w_w,
-                w_y + w_h,
-                gl::COLOR_BUFFER_BIT,
-                if self.next_render_state.interpolate_pixels.into() { gl::LINEAR } else { gl::NEAREST },
-            );
-            assert_eq!(self.gl.GetError(), 0);
-            self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, fb_old as u32);
-            assert_eq!(self.gl.GetError(), 0);
-
-            self.gl.Enable(gl::SCISSOR_TEST);
-
-            assert_eq!(self.gl.GetError(), 0);
+            // gm8player: on Android, zoomed as the player chose (see zoom.rs). The zoom works in the window's own
+            // coordinates, down from the top like the touches; the blit counts up from the bottom, so it's flipped.
+            // (The fitted picture is centred, so it's the same either way up.)
+            let fitted = (w_x, w_y, w_w, w_h);
+            let place = || {
+                if cfg!(target_os = "android") {
+                    let (x, y, w, h) = crate::zoom::apply(fitted);
+                    (x, window_height - y - h, w, h)
+                } else {
+                    fitted
+                }
+            };
+            self.blit_to_window(fb_width, fb_height, place());
 
             // Present buffer
             // Note: Game Maker always presents the backbuffer, even when the target is a surface.
+            #[cfg(not(target_os = "android"))]
             self.imp.swap_buffers();
+            // While the app is paused this waits; if the player zooms meanwhile, the frame is shown again in its new
+            // place, and drawn once more to be shown when the game goes on
+            #[cfg(target_os = "android")]
+            while !self.imp.swap_buffers() {
+                self.blit_to_window(fb_width, fb_height, place());
+                self.imp.show_paused();
+                self.blit_to_window(fb_width, fb_height, place());
+            }
 
             // On Nvidia/AMD cards, unless the emulator is running in admin mode, if it is screenshared on Discord,
             // SwapBuffers will return TRUE i.e. no error, but glGetError will return GL_INVALID_OPERATION.
             // This hack evades the error, but a less awful solution would be really nice to have.
             self.gl.GetError();
+            self.restore_colour_mask();
         }
     }
 
