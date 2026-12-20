@@ -1,0 +1,2 @@
+# The real runner's logs, kept byte for byte (Windows line endings, and whatever bytes the string tests wrote)
+*.txt -text
