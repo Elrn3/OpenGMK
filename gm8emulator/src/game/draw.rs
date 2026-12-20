@@ -177,8 +177,10 @@ impl Game {
             }
         }
 
-        // gm8player: GameMaker: Studio draws the room on the application surface (see gms/kernel.rs)
+        // gm8player: GameMaker: Studio's Pre Draw event comes first, on the window; then the room is drawn on the
+        // application surface (see gms/kernel.rs)
         if self.gms.is_some() {
+            self.gms_draw_event(crate::gms::kernel::DRAW_PRE)?;
             self.gms_begin_room();
         }
 
@@ -208,9 +210,11 @@ impl Game {
             self.draw_view(0, 0, self.room.width, self.room.height, 0, 0, self.room.width, self.room.height, 0.0)?;
         }
 
-        // gm8player: and then puts the application surface on the window
+        // gm8player: and then puts the application surface on the window. The Post Draw event comes after: here it
+        // draws over the application surface (where GameMaker: Studio puts it hasn't been checked).
         if self.gms.is_some() {
             self.gms_end_room();
+            self.gms_draw_event(crate::gms::kernel::DRAW_POST)?;
         }
 
         // Reset viewport
@@ -280,6 +284,11 @@ impl Game {
             self.renderer.clear_view(self.room.colour, 1.0);
         } else {
             self.renderer.clear_zbuf();
+        }
+
+        // gm8player: GameMaker: Studio's Draw Begin event comes before each view's Draw events
+        if self.gms.is_some() {
+            self.gms_draw_event(crate::gms::kernel::DRAW_BEGIN)?;
         }
 
         fn draw_instance(game: &mut Game, idx: usize) -> gml::Result<()> {
@@ -352,8 +361,14 @@ impl Game {
             }
         }
 
-        self.room.instance_list.draw_sort();
-        let mut iter_inst = self.room.instance_list.iter_by_drawing();
+        // gm8player: GameMaker: Studio keeps its drawing order as instances come and go, and only draws the ones
+        // there when drawing begins (see instancelist.rs)
+        let mut iter_inst = if self.room.instance_list.is_gms() {
+            self.room.instance_list.iter_by_drawing_snapshot()
+        } else {
+            self.room.instance_list.draw_sort();
+            self.room.instance_list.iter_by_drawing()
+        };
         let mut iter_inst_v = iter_inst.next(&self.room.instance_list);
         self.room.tile_list.draw_sort();
         let mut iter_tile = self.room.tile_list.iter_by_drawing();
@@ -423,6 +438,11 @@ impl Game {
                     );
                 }
             }
+        }
+
+        // gm8player: and its Draw End event after them
+        if self.gms.is_some() {
+            self.gms_draw_event(crate::gms::kernel::DRAW_END)?;
         }
 
         self.renderer.set_depth(-13000.0);

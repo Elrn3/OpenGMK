@@ -36,6 +36,27 @@ pub struct State {
     /// The renderer's copies of the game's shaders, by shader index, made the first time each is used (None if it
     /// can't be compiled)
     pub shaders: std::collections::HashMap<usize, Option<usize>>,
+    /// Buffers (see buffer.rs), by index
+    pub buffers: Vec<Option<super::buffer::Buffer>>,
+    /// What keyboard_key_press (true) and keyboard_key_release (false) did this frame, in that order. The real runner
+    /// presses and lets go of keys through Windows (keybd_event), so they come in the next frame, as keys on the
+    /// keyboard do (see input.rs). Windows can be slow to send them on, by a frame or so, when a frame takes long or
+    /// writes files: then they come a frame later in the real runner, but always in the next one here
+    /// (gmsref/reference.txt).
+    pub key_messages: Vec<(bool, u8)>,
+    /// Whether each sprite's mask is precise. The others collide with their bounding box alone (see game.rs).
+    pub precise_sprites: Vec<bool>,
+    /// The open ini file (see ini.rs)
+    pub ini: Option<super::ini::Ini>,
+    /// Maps and lists read from what this player wrote before its formats matched the real runner's (see ds.rs)
+    pub legacy_maps: std::collections::HashSet<i32>,
+    pub legacy_lists: std::collections::HashSet<i32>,
+    /// Values in maps and lists marked as a ds_list or a ds_map, or as undefined (see ds.rs): by map, its marked keys;
+    /// by list, a mark for each of its values. Maps and lists with nothing marked aren't here.
+    pub map_marks: std::collections::HashMap<i32, Vec<(crate::gml::Value, super::ds::Mark)>>,
+    pub list_marks: std::collections::HashMap<i32, Vec<super::ds::Mark>>,
+    /// The slots of the queues that have had a value (see ds.rs)
+    pub queue_slots: std::collections::HashMap<i32, super::ds::QueueSlots>,
 }
 
 /// What's being drawn
@@ -51,7 +72,24 @@ pub enum Phase {
 
 /// The GameMaker: Studio function with this name, if it's one that OpenGMK doesn't have the right one for
 pub fn find(name: &str) -> Option<Function> {
+    if let Some(function) =
+        super::buffer::find(name).or_else(|| super::random::find(name)).or_else(|| super::maths::find(name))
+            .or_else(|| super::strings::find(name))
+            .or_else(|| super::collision::find(name))
+            .or_else(|| super::ds::find(name))
+            .or_else(|| super::ini::find(name))
+    {
+        return Some(function)
+    }
     Some(Function(match name {
+        // Variables by name: GameMaker: Studio keeps its own variables apart from OpenGMK's
+        "variable_global_exists" => variable_global_exists,
+        "variable_global_get" => variable_global_get,
+        "variable_global_set" => variable_global_set,
+        "variable_instance_exists" => variable_instance_exists,
+        "variable_instance_get" => variable_instance_get,
+        "variable_instance_set" => variable_instance_set,
+        "ds_exists" => ds_exists,
         "script_execute" => script_execute,
         "is_undefined" => is_undefined,
         "is_real" => is_real,
@@ -61,7 +99,6 @@ pub fn find(name: &str) -> Option<Function> {
         "array_length_2d" => array_length_2d,
         "array_height_2d" => array_height_2d,
         "string" => string,
-        "ds_map_find_value" => ds_map_find_value,
         "asset_get_index" => asset_get_index,
         "application_surface_draw_enable" => application_surface_draw_enable,
         "display_set_gui_size" => display_set_gui_size,
@@ -81,9 +118,8 @@ pub fn find(name: &str) -> Option<Function> {
         "instance_destroy" => instance_destroy,
         "array_create" => array_create,
         "array_copy" => array_copy,
-        "ds_map_add" => ds_map_add,
-        "ds_map_set" | "ds_map_set_post" => ds_map_set,
         "angle_difference" => angle_difference,
+        "get_timer" => get_timer,
         "point_in_rectangle" => point_in_rectangle,
         "point_in_circle" => point_in_circle,
         "rectangle_in_rectangle" => rectangle_in_rectangle,
@@ -116,7 +152,6 @@ pub fn find(name: &str) -> Option<Function> {
         "file_text_open_write" => file_text_open_write,
         "file_text_open_append" => file_text_open_append,
         "file_bin_open" => file_bin_open,
-        "ini_open" => ini_open,
         "file_copy" => file_copy,
 
 
@@ -259,15 +294,6 @@ fn string(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result
     }
 }
 
-/// Like GM8's, but a key that isn't there gives undefined, not 0
-fn ds_map_find_value(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
-    if opengmk(game, context, "ds_map_exists", &args)?.truthy() {
-        opengmk(game, context, "ds_map_find_value", &args)
-    } else {
-        Ok(Var::Undefined)
-    }
-}
-
 fn asset_get_index(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
     let name = match args.first() {
         Some(Var::Str(name)) => name.clone(),
@@ -361,29 +387,48 @@ fn display_get_gui_width(game: &mut Game, _: &mut Context, _: Vec<Var>) -> gml::
 fn display_get_gui_height(game: &mut Game, _: &mut Context, _: Vec<Var>) -> gml::Result<Var> {
     Ok(Var::Real(gui_size(game).1))
 }
-/// The Draw event's subtype for Draw GUI
+/// The Draw event's subtypes that GameMaker: Studio added: Draw GUI (with its Begin and End), Draw Begin and Draw End
+/// (around each view's Draw events), and Pre Draw and Post Draw (before and after all the views)
 const DRAW_GUI: u32 = 64;
+pub const DRAW_BEGIN: u32 = 72;
+pub const DRAW_END: u32 = 73;
+const DRAW_GUI_BEGIN: u32 = 74;
+const DRAW_GUI_END: u32 = 75;
+pub const DRAW_PRE: u32 = 76;
+pub const DRAW_POST: u32 = 77;
 
 impl Game {
-    /// Runs the Draw GUI events, over everything the views drew. The GUI layer covers the whole window, in its own
-    /// coordinates (see display_set_gui_size).
-    pub fn gms_draw_gui(&mut self) -> gml::Result<()> {
-        let holders = match self.event_holders[ev::DRAW].get(&DRAW_GUI) {
+    /// Runs one of the Draw event's other subtypes for the visible instances that have it, deepest first
+    pub fn gms_draw_event(&mut self, subtype: u32) -> gml::Result<()> {
+        let holders = match self.event_holders[ev::DRAW].get(&subtype) {
             Some(holders) => holders.clone(),
             None => return Ok(()),
         };
-        self.gms_set_phase(Phase::Gui);
-        self.renderer.clear_zbuf();
-        let mut iter = self.room.instance_list.iter_by_drawing();
-        let mut result = Ok(());
+        // only the instances there when it begins, in the order GameMaker: Studio keeps (see instancelist.rs)
+        let mut iter = self.room.instance_list.iter_by_drawing_snapshot();
         while let Some(handle) = iter.next(&self.room.instance_list) {
             let instance = self.room.instance_list.get(handle);
             if instance.visible.get() && holders.borrow().contains(&instance.object_index.get()) {
                 self.renderer.set_depth(instance.depth.get().into_inner() as f32);
-                result = self.run_instance_event(ev::DRAW, DRAW_GUI, handle, handle, None);
-                if result.is_err() {
-                    break
-                }
+                self.run_instance_event(ev::DRAW, subtype, handle, handle, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs the Draw GUI events (Begin, then the event itself, then End), over everything the views drew. The GUI
+    /// layer covers the whole window, in its own coordinates (see display_set_gui_size).
+    pub fn gms_draw_gui(&mut self) -> gml::Result<()> {
+        if [DRAW_GUI_BEGIN, DRAW_GUI, DRAW_GUI_END].iter().all(|s| !self.event_holders[ev::DRAW].contains_key(s)) {
+            return Ok(())
+        }
+        self.gms_set_phase(Phase::Gui);
+        self.renderer.clear_zbuf();
+        let mut result = Ok(());
+        for subtype in [DRAW_GUI_BEGIN, DRAW_GUI, DRAW_GUI_END] {
+            result = self.gms_draw_event(subtype);
+            if result.is_err() {
+                break
             }
         }
         self.gms_set_phase(Phase::Other);
@@ -511,7 +556,7 @@ fn draw_enable_alphablend(game: &mut Game, _: &mut Context, args: Vec<Var>) -> g
 }
 
 /// The bytes of a string argument; numbers are turned into strings as `string` does
-fn text(game: &mut Game, context: &mut Context, arg: Option<&Var>) -> gml::Result<gml::String> {
+pub(super) fn text(game: &mut Game, context: &mut Context, arg: Option<&Var>) -> gml::Result<gml::String> {
     match arg {
         Some(Var::Str(s)) => Ok(s.clone()),
         Some(other) => match string(game, context, vec![other.clone()])? {
@@ -544,30 +589,16 @@ fn md5_string_utf8(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gm
     Ok(Var::from(formats::hex(&formats::md5(text.as_ref())).as_str()))
 }
 
-/// Writes a ds_map as a JSON object. The map's keys are kept in order, so the same map always gives the same text.
+/// Writes a ds_map as a JSON object, as the real runner does (see ds.rs)
 fn json_encode(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
     let id = args.first().map_or(Ok(-1), Var::int)? as i32;
+    let legacy = super::ds::legacy_map(game, id);
     let map = game.maps.get(id).ok_or_else(|| error(format!("ds_map {} doesn't exist", id)))?;
-    let mut out = vec![b'{'];
-    for (i, (key, value)) in map.keys.iter().zip(&map.values).enumerate() {
-        if i > 0 {
-            out.push(b',');
-        }
-        match key {
-            Value::Str(s) => formats::json_string(&mut out, s.as_ref()),
-            Value::Real(r) => {
-                let mut number = Vec::new();
-                formats::json_number(&mut number, r.into_inner());
-                formats::json_string(&mut out, &number);
-            },
-        }
-        out.push(b':');
-        match value {
-            Value::Str(s) => formats::json_string(&mut out, s.as_ref()),
-            Value::Real(r) => formats::json_number(&mut out, r.into_inner()),
-        }
+    if legacy {
+        return Ok(Var::Str(super::ds::legacy_json(map).into()))
     }
-    out.push(b'}');
+    let mut out = Vec::new();
+    super::ds::json_map(game, id, &mut out, &mut Vec::new());
     Ok(Var::Str(out.into()))
 }
 
@@ -576,35 +607,60 @@ fn json_encode(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<
 fn json_decode(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
     let text = text(game, context, args.first())?;
     match formats::json_parse(text.as_ref()) {
-        Ok(Json::Object(pairs)) => json_to_map(game, context, pairs),
+        Ok(Json::Object(pairs)) => {
+            let map = json_to_map(game, context, pairs)?;
+            // JSON this player's json_encode used to write is written that way again (see ds.rs)
+            let id = map.real()? as i32;
+            let legacy = game.maps.get(id).map_or(false, |m| {
+                !m.keys.is_empty() && super::ds::legacy_json(m).as_slice() == AsRef::<[u8]>::as_ref(&text)
+            });
+            super::ds::set_legacy_map(game, id, legacy);
+            Ok(map)
+        },
         Ok(other) => json_to_map(game, context, vec![(b"default".to_vec(), other)]),
         Err(_) => Ok(Var::Real(-1.0)),
     }
 }
 
+/// The maps and lists made for what's inside the JSON are marked as such (see ds.rs)
 fn json_to_map(game: &mut Game, context: &mut Context, pairs: Vec<(Vec<u8>, Json)>) -> gml::Result<Var> {
     let map = opengmk(game, context, "ds_map_create", &[])?;
+    let id = map.real()? as i32;
+    super::ds::set_legacy_map(game, id, false);
     for (key, value) in pairs {
-        let value = json_to_var(game, context, value)?;
-        opengmk(game, context, "ds_map_add", &[map.clone(), Var::Str(key.into()), value])?;
+        // A key that's null isn't put in the map (gmsref/reference.txt)
+        if let Json::Null = value {
+            continue
+        }
+        let (value, mark) = json_to_var(game, context, value)?;
+        let (key, value) = (Value::Str(key.into()), value.to_value());
+        let added = game.maps.get_mut(id).map_or(false, |map| super::ds::map_set(map, key.clone(), value, false));
+        if added {
+            super::ds::set_map_mark(game, id, &key, mark);
+        }
     }
     Ok(map)
 }
 
-fn json_to_var(game: &mut Game, context: &mut Context, value: Json) -> gml::Result<Var> {
+/// A JSON value as GameMaker: Studio holds it. A null in an array is 0 (gmsref/reference.txt), and one in an object
+/// isn't kept (see `json_to_map`).
+fn json_to_var(game: &mut Game, context: &mut Context, value: Json) -> gml::Result<(Var, super::ds::Mark)> {
+    use super::ds::Mark;
     Ok(match value {
-        Json::Null => Var::Undefined,
-        Json::Bool(b) => Var::from(b),
-        Json::Number(n) => Var::Real(n),
-        Json::Str(s) => Var::Str(s.into()),
-        Json::Object(pairs) => json_to_map(game, context, pairs)?,
+        Json::Null => (Var::Real(0.0), Mark::None),
+        Json::Bool(b) => (Var::from(b), Mark::None),
+        Json::Number(n) => (Var::Real(n), Mark::None),
+        Json::Str(s) => (Var::Str(s.into()), Mark::None),
+        Json::Object(pairs) => (json_to_map(game, context, pairs)?, Mark::Map),
         Json::Array(items) => {
             let list = opengmk(game, context, "ds_list_create", &[])?;
-            for item in items {
-                let item = json_to_var(game, context, item)?;
+            let id = list.real()? as i32;
+            for (i, item) in items.into_iter().enumerate() {
+                let (item, mark) = json_to_var(game, context, item)?;
                 opengmk(game, context, "ds_list_add", &[list.clone(), item])?;
+                super::ds::set_list_mark(game, id, i, mark);
             }
-            list
+            (list, Mark::List)
         },
     })
 }
@@ -638,11 +694,6 @@ fn file_bin_open(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml:
         make_folders(args.first());
     }
     opengmk(game, context, "file_bin_open", &args)
-}
-
-fn ini_open(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
-    make_folders(args.first());
-    opengmk(game, context, "ini_open", &args)
 }
 
 fn file_copy(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
@@ -949,24 +1000,6 @@ fn array_copy(_: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var>
     Ok(Var::Real(0.0))
 }
 
-/// GameMaker: Studio's maps hold each key once, where GM8's could hold it again: adding a key that's there already
-/// changes nothing (and says so)
-fn ds_map_add(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
-    if opengmk(game, context, "ds_map_exists", &args[..args.len().min(2)])?.truthy() {
-        return Ok(Var::from(false))
-    }
-    opengmk(game, context, "ds_map_add", &args)?;
-    Ok(Var::from(true))
-}
-
-/// (map, key, value): adds the key, or gives it the new value if it's there. The code `map[? key] = value` calls
-/// it, and `map[? key] += value` ds_map_set_post.
-fn ds_map_set(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
-    let there = opengmk(game, context, "ds_map_exists", &args[..args.len().min(2)])?.truthy();
-    opengmk(game, context, if there { "ds_map_replace" } else { "ds_map_add" }, &args)?;
-    Ok(Var::Real(0.0))
-}
-
 /// The arguments as numbers, 0 for any that are missing
 fn reals<const N: usize>(args: &[Var]) -> gml::Result<[f64; N]> {
     let mut values = [0.0; N];
@@ -974,6 +1007,15 @@ fn reals<const N: usize>(args: &[Var]) -> gml::Result<[f64; N]> {
         *value = real_arg(args, i, 0.0)?;
     }
     Ok(values)
+}
+
+/// Microseconds since the game started. When the clock is spoofed (as it is in the app and in replays), it moves only
+/// between frames, by a frame's length each time.
+fn get_timer(game: &mut Game, _: &mut Context, _: Vec<Var>) -> gml::Result<Var> {
+    Ok(Var::Real(match &game.clock {
+        crate::game::GameClock::SpoofedNanos(t) => (*t / 1000) as f64,
+        crate::game::GameClock::StartupEpoch(start) => start.elapsed().as_micros() as f64,
+    }))
 }
 
 /// (dest, src): how far src is turned from dest, from -180 to 180 degrees
@@ -1177,4 +1219,68 @@ fn display_mouse_get_x(game: &mut Game, context: &mut Context, _: Vec<Var>) -> g
 fn display_mouse_get_y(game: &mut Game, context: &mut Context, _: Vec<Var>) -> gml::Result<Var> {
     let window = opengmk(game, context, "window_get_y", &[])?.real()?;
     Ok(Var::Real(window + f64::from(game.input.mouse_y())))
+}
+
+/// Writes a file in the game's folder, making the folders it's in
+pub(super) fn write_file(name: &str, data: &[u8]) {
+    let name = Var::from(name);
+    make_folders(Some(&name));
+    if let Var::Str(path) = &name {
+        let path = gml::file::to_path(&String::from_utf8_lossy(path.as_ref())).into_owned();
+        let _ = std::fs::write(path, data);
+    }
+}
+
+fn name_arg(game: &mut Game, context: &mut Context, args: &[Var], i: usize) -> gml::Result<String> {
+    Ok(String::from_utf8_lossy(text(game, context, args.get(i))?.as_ref()).into_owned())
+}
+
+fn variable_global_exists(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    let name = name_arg(game, context, &args, 0)?;
+    Ok(game.gms_named_var(context, gml::GLOBAL, &name)?.is_some().into())
+}
+
+fn variable_global_get(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    let name = name_arg(game, context, &args, 0)?;
+    Ok(game.gms_named_var(context, gml::GLOBAL, &name)?.unwrap_or(Var::Undefined))
+}
+
+fn variable_global_set(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    let name = name_arg(game, context, &args, 0)?;
+    game.gms_set_named_var(context, gml::GLOBAL, &name, args.get(1).cloned().unwrap_or_default())?;
+    Ok(Var::Real(0.0))
+}
+
+fn variable_instance_exists(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    let target = id_arg(&args, 0)?;
+    let name = name_arg(game, context, &args, 1)?;
+    Ok(game.gms_named_var(context, target, &name)?.is_some().into())
+}
+
+fn variable_instance_get(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    let target = id_arg(&args, 0)?;
+    let name = name_arg(game, context, &args, 1)?;
+    Ok(game.gms_named_var(context, target, &name)?.unwrap_or(Var::Undefined))
+}
+
+fn variable_instance_set(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    let target = id_arg(&args, 0)?;
+    let name = name_arg(game, context, &args, 1)?;
+    game.gms_set_named_var(context, target, &name, args.get(2).cloned().unwrap_or_default())?;
+    Ok(Var::Real(0.0))
+}
+
+/// Whether a data structure exists: (id, ds_type_map / list / stack / queue / grid / priority)
+fn ds_exists(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    let id = id_arg(&args, 0)?;
+    let exists = match args.get(1).map_or(Ok(0), Var::int)? {
+        1 => game.maps.get(id).is_some(),
+        2 => game.lists.get(id).is_some(),
+        3 => game.stacks.get(id).is_some(),
+        4 => game.queues.get(id).is_some(),
+        5 => game.grids.get(id).is_some(),
+        6 => game.priority_queues.get(id).is_some(),
+        _ => false,
+    };
+    Ok(exists.into())
 }

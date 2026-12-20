@@ -1211,8 +1211,9 @@ impl Game {
             InstanceVariable::MouseLastbutton => Ok(f64::from(self.input.mouse_lastbutton()).into()),
             InstanceVariable::KeyboardKey => Ok(f64::from(self.input.keyboard_key()).into()),
             InstanceVariable::KeyboardLastkey => Ok(f64::from(self.input.keyboard_lastkey()).into()),
-            InstanceVariable::KeyboardLastchar => todo!("keyboard_lastchar getter"),
-            InstanceVariable::KeyboardString => todo!("keyboard_string getter"),
+            // gm8player: typed characters (see Input::type_key)
+            InstanceVariable::KeyboardLastchar => Ok(Value::Str(self.input.keyboard_lastchar().to_vec().into())),
+            InstanceVariable::KeyboardString => Ok(Value::Str(self.input.keyboard_string().to_vec().into())),
             InstanceVariable::CursorSprite => Ok(self.cursor_sprite.into()),
             InstanceVariable::ShowScore => Ok(self.score_capt_d.into()),
             InstanceVariable::ShowLives => Ok(self.lives_capt_d.into()),
@@ -1304,7 +1305,14 @@ impl Game {
             InstanceVariable::Solid => instance.solid.set(value.is_truthy()),
             InstanceVariable::Visible => instance.visible.set(value.is_truthy()),
             InstanceVariable::Persistent => instance.persistent.set(value.is_truthy()),
-            InstanceVariable::Depth => instance.depth.set(value.into()),
+            InstanceVariable::Depth => {
+                let depth = crate::instance::stored(value.into());
+                if depth != instance.depth.get() {
+                    // gm8player: GameMaker: Studio moves the instance in its drawing order later (see instancelist.rs)
+                    self.room.instance_list.gms_depth_changed(instance_handle);
+                }
+                instance.depth.set(depth);
+            },
             InstanceVariable::SpriteIndex => {
                 let v: i32 = value.into();
                 instance.set_sprite_index(
@@ -1558,8 +1566,20 @@ impl Game {
                     self.input.set_keyboard_lastkey(vk);
                 }
             },
-            InstanceVariable::KeyboardLastchar => todo!("keyboard_lastchar setter"),
-            InstanceVariable::KeyboardString => todo!("keyboard_string setter"),
+            InstanceVariable::KeyboardLastchar => {
+                let text: gml::String = value.into();
+                let mut text: &[u8] = text.as_ref();
+                // gm8player: GameMaker: Studio keeps the first character alone (gmsref/reference.txt)
+                if self.gms.is_some() && !text.is_empty() {
+                    let len = 1 + text[1..].iter().take_while(|&&b| b & 0xC0 == 0x80).count();
+                    text = &text[..len];
+                }
+                self.input.set_keyboard_lastchar(text);
+            },
+            InstanceVariable::KeyboardString => {
+                let text: gml::String = value.into();
+                self.input.set_keyboard_string(text.as_ref());
+            },
             InstanceVariable::CursorSprite => self.cursor_sprite = value.round(),
             InstanceVariable::ShowScore => {
                 self.has_set_show_score = true;

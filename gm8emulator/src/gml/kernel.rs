@@ -47,7 +47,7 @@ fn not_implemented(name: &'static str) -> gml::Result<Value> {
 macro_rules! _arg_into {
     (any, $v: expr) => {{ Ok($v.clone()) }};
     (bool, $v: expr) => {{ Ok($v.is_truthy()) }};
-    (int, $v: expr) => {{ Ok(<Value as Into<i32>>::into($v.clone())) }};
+    (int, $v: expr) => {{ Ok($v.int_arg()) }};
     (real, $v: expr) => {{ Ok(<Value as Into<Real>>::into($v.clone())) }};
     (string, $v: expr) => {{ Ok(String::from_utf8_lossy(<&Value as Into<&[u8]>>::into($v))) }};
     (bytes, $v: expr) => {{ Ok(<Value as Into<gml::String>>::into($v.clone())) }};
@@ -5213,7 +5213,12 @@ impl Game {
         if n < 0 {
             return Ok(gml::NOONE.into())
         }
+        let list = &self.room.instance_list;
         let handle = match obj {
+            // gm8player: GameMaker: Studio counts an object's instances in the order they joined its list (gmsref),
+            // and all instances from the back of its drawing order: lowest depth, then oldest, first
+            gml::ALL if list.is_gms() => list.iter_draw_order_backwards().nth(n as usize),
+            obj if obj >= 0 && obj < 100000 && list.is_gms() => list.gms_find(obj, n as usize),
             gml::ALL => {
                 let mut iter = self.room.instance_list.iter_by_drawing();
                 (0..n + 1).filter_map(|_| iter.next(&self.room.instance_list)).nth(n as usize)
@@ -7222,7 +7227,11 @@ impl Game {
     pub fn keyboard_key_press(&mut self, args: &[Value]) -> gml::Result<Value> {
         let key = expect_args!(args, [int])?;
         if let Ok(vk) = u8::try_from(key) {
-            self.simulated_keys.push((true, vk));
+            match self.gms.as_mut() {
+                // gm8player: GameMaker: Studio presses it as a key on the keyboard (see gms/kernel.rs)
+                Some(runner) => runner.state.key_messages.push((true, vk)),
+                None => self.simulated_keys.push((true, vk)),
+            }
         }
         Ok(Default::default())
     }
@@ -7230,7 +7239,11 @@ impl Game {
     pub fn keyboard_key_release(&mut self, args: &[Value]) -> gml::Result<Value> {
         let key = expect_args!(args, [int])?;
         if let Ok(vk) = u8::try_from(key) {
-            self.simulated_keys.push((false, vk));
+            match self.gms.as_mut() {
+                // gm8player: and lets go of it as one (see gms/kernel.rs)
+                Some(runner) => runner.state.key_messages.push((false, vk)),
+                None => self.simulated_keys.push((false, vk)),
+            }
         }
         Ok(Default::default())
     }
@@ -7261,7 +7274,11 @@ impl Game {
     pub fn keyboard_check(&self, args: &[Value]) -> gml::Result<Value> {
         let key = expect_args!(args, [int])?;
         match u8::try_from(key) {
-            Ok(vk) => Ok(self.input.keyboard_check(vk).into()),
+            Ok(vk) => {
+                // gm8player: noted for the Android front end's key picker (see game/used_keys.rs)
+                crate::game::used_keys::mark(vk);
+                Ok(self.input.keyboard_check(vk).into())
+            },
             _ => Ok(gml::FALSE.into()),
         }
     }
@@ -7269,7 +7286,11 @@ impl Game {
     pub fn keyboard_check_pressed(&self, args: &[Value]) -> gml::Result<Value> {
         let key = expect_args!(args, [int])?;
         match u8::try_from(key) {
-            Ok(vk) => Ok(self.input.keyboard_check_pressed(vk).into()),
+            Ok(vk) => {
+                // gm8player: noted for the Android front end's key picker (see game/used_keys.rs)
+                crate::game::used_keys::mark(vk);
+                Ok(self.input.keyboard_check_pressed(vk).into())
+            },
             _ => Ok(gml::FALSE.into()),
         }
     }
@@ -7277,7 +7298,11 @@ impl Game {
     pub fn keyboard_check_released(&self, args: &[Value]) -> gml::Result<Value> {
         let key = expect_args!(args, [int])?;
         match u8::try_from(key) {
-            Ok(vk) => Ok(self.input.keyboard_check_released(vk).into()),
+            Ok(vk) => {
+                // gm8player: noted for the Android front end's key picker (see game/used_keys.rs)
+                crate::game::used_keys::mark(vk);
+                Ok(self.input.keyboard_check_released(vk).into())
+            },
             _ => Ok(gml::FALSE.into()),
         }
     }
@@ -7285,7 +7310,11 @@ impl Game {
     pub fn keyboard_check_direct(&self, args: &[Value]) -> gml::Result<Value> {
         let key = expect_args!(args, [int])?;
         match u8::try_from(key) {
-            Ok(vk) => Ok(self.input.keyboard_check_direct(vk).into()),
+            Ok(vk) => {
+                // gm8player: noted for the Android front end's key picker (see game/used_keys.rs)
+                crate::game::used_keys::mark(vk);
+                Ok(self.input.keyboard_check_direct(vk).into())
+            },
             _ => Ok(gml::FALSE.into()),
         }
     }
@@ -7424,7 +7453,10 @@ impl Game {
 
     pub fn keyboard_clear(&mut self, args: &[Value]) -> gml::Result<Value> {
         let key = expect_args!(args, [int])?;
-        self.process_window_events();
+        // gm8player: GameMaker: Studio doesn't take in new input here, as GM8 does (gmsref/reference.txt)
+        if self.gms.is_none() {
+            self.process_window_events();
+        }
         if let Ok(vk) = u8::try_from(key) {
             self.input.keyboard_clear(vk);
         }
@@ -7442,7 +7474,13 @@ impl Game {
 
     pub fn io_clear(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
-        self.process_window_events();
+        // gm8player: GameMaker: Studio doesn't take in new input here, as it doesn't in keyboard_clear, and forgets
+        // what was typed (gmsref/reference.txt)
+        if self.gms.is_some() {
+            self.input.clear_typed();
+        } else {
+            self.process_window_events();
+        }
         // TODO: clear keyboard_string
         self.input.keyboard_clear_all();
         self.input.mouse_clear_all();

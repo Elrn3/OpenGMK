@@ -19,6 +19,7 @@ pub mod runtime_errors;
 pub mod savestate;
 pub mod surface;
 pub mod transition;
+pub mod used_keys;
 pub mod view;
 
 pub use background::Background;
@@ -369,6 +370,8 @@ impl Game {
         play_type: PlayType,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         crate::devtest::init_trace();
+        // gm8player: GM8 keeps instance values as they are (see instance.rs), until a GameMaker: Studio game says otherwise
+        crate::instance::GMS_FLOATS.store(false, std::sync::atomic::Ordering::Relaxed);
         crate::devtest::dump_gml(&assets);
         // Parse file path
         let mut file_path2 = file_path.clone();
@@ -1296,9 +1299,11 @@ impl Game {
             })
             .collect::<Vec<_>>();
 
+        // gm8player: the keys a game uses are noted from here on (see used_keys.rs)
+        used_keys::clear();
         // Make event holder lists
         let mut event_holders: [IndexMap<u32, Rc<RefCell<Vec<i32>>>>; 12] = Default::default();
-        Self::fill_event_holders(&mut event_holders, &objects);
+        Self::fill_event_holders(&mut event_holders, &objects, false);
 
         // Make list of objects with custom draw events. gm8player: only the Draw event itself counts (GM8 has no
         // others); an object with just GameMaker: Studio's Draw GUI event still draws its sprite.
@@ -1484,7 +1489,7 @@ impl Game {
         }
 
         // Refill holder lists
-        Self::fill_event_holders(&mut self.event_holders, &self.assets.objects);
+        Self::fill_event_holders(&mut self.event_holders, &self.assets.objects, self.gms.is_some());
 
         // Make list of objects with custom draw events (only the Draw event itself; see launch)
         self.custom_draw_objects =
@@ -1494,7 +1499,17 @@ impl Game {
     fn fill_event_holders(
         event_holders: &mut [IndexMap<u32, Rc<RefCell<Vec<ID>>>>],
         objects: &Vec<Option<Box<Object>>>,
+        gms: bool,
     ) {
+        // gm8player: keys with keyboard events are keys the game uses (see used_keys.rs)
+        for object in objects.iter().flatten() {
+            for event in [ev::KEYBOARD, ev::KEYPRESS, ev::KEYRELEASE] {
+                for (&key, _) in object.events[event].iter() {
+                    used_keys::mark(key as u8);
+                }
+            }
+        }
+
         for object in objects.iter().flatten() {
             for (holder_list, object_events) in event_holders.iter_mut().zip(object.events.iter()) {
                 for (sub, _) in object_events.iter() {
@@ -1506,6 +1521,44 @@ impl Game {
                     }
                 }
             }
+        }
+
+        if gms {
+            // gm8player: GameMaker: Studio's pairs of objects that collide (gmsref/reference.txt). An object goes with
+            // each object its collision events, its own or inherited, are for, and their children. A pair where both
+            // objects have an event for the other belongs to the lower object, and runs both events; a pair where only
+            // one has an event belongs to that one, even if it's the higher.
+            let mut targets: BTreeMap<ID, std::collections::BTreeSet<ID>> = BTreeMap::new();
+            for object in objects.iter().flatten() {
+                for (&sub, _) in object.events[ev::COLLISION].iter() {
+                    let hit: Vec<ID> = match objects.get(sub as usize) {
+                        Some(Some(target)) => target.children.borrow().iter().copied().collect(),
+                        _ => continue,
+                    };
+                    for &holder in object.children.borrow().iter() {
+                        targets.entry(holder).or_default().extend(hit.iter().copied());
+                    }
+                }
+            }
+            let mut holders = IndexMap::new();
+            for (&holder, list) in targets.iter() {
+                let own: Vec<ID> = list
+                    .iter()
+                    .copied()
+                    .filter(|&t| t >= holder || !targets.get(&t).map_or(false, |l| l.contains(&holder)))
+                    .collect();
+                if !own.is_empty() {
+                    holders.insert(holder as u32, Rc::new(RefCell::new(own)));
+                }
+            }
+            event_holders[ev::COLLISION] = holders;
+            for map in event_holders.iter_mut() {
+                map.sort_by(|x, _, y, _| x.cmp(y));
+                for list in map.values_mut() {
+                    list.borrow_mut().sort();
+                }
+            }
+            return
         }
 
         // Swap collision events over to targets and their children etc...
@@ -1597,7 +1650,7 @@ impl Game {
                 (
                     room.clone(),
                     RoomState {
-                        instance_list: InstanceList::new(),
+                        instance_list: if self.gms.is_some() { InstanceList::new_gms() } else { InstanceList::new() },
                         tile_list: TileList::new(),
                         id: room_id,
                         width: room.width as _,
@@ -1718,13 +1771,10 @@ impl Game {
                 list.insert(instance);
             }
         };
-        // GM8 puts them after the new room's instances, and GameMaker: Studio before (gm8player), so they're drawn
-        // first among instances of the same depth: Morning Dew's save menu is drawn over the background of its title,
-        // which is persistent and of the same depth.
+        // They go in after the new room's instances. GameMaker: Studio puts each before the others of its depth in its
+        // drawing order (gm8player, see instancelist.rs), so they're drawn first among instances of the same depth:
+        // Morning Dew's save menu is drawn over the background of its title, which is persistent and of the same depth.
         let mut persistent_instances = Some(persistent_instances);
-        if self.gms.is_some() {
-            readd_persistent(&mut self.room.instance_list, persistent_instances.take().unwrap_or_default());
-        }
 
         // Load all instances in new room, unless they already exist due to persistence
         let mut new_handles: Vec<(usize, &asset::room::Instance)> =
@@ -1827,6 +1877,9 @@ impl Game {
 
             // Let then next frame handle it
             Ok(())
+        } else if self.gms.is_some() {
+            // gm8player: GameMaker: Studio draws a room for the first time after its first step
+            Ok(())
         } else {
             // Draw "frame 0", perform transition if applicable, and then return
             if self.auto_draw {
@@ -1899,8 +1952,15 @@ impl Game {
         // Room end, game end events
         self.run_game_end_events()?;
 
+        // gm8player: GameMaker: Studio stops every sound when the game restarts. Games count on it: Crimson Needle 3
+        // forgets the song it was playing (its Game Start event resets its globals) and starts the title music again,
+        // so with the old songs left playing, each F2 added one more on top.
+        if let Some(runner) = self.gms.as_mut() {
+            runner.audio.stop_all();
+        }
+
         // Clear some stored variables
-        self.room.instance_list = InstanceList::new();
+        self.room.instance_list = if self.gms.is_some() { InstanceList::new_gms() } else { InstanceList::new() };
         self.stored_rooms.clear();
         self.globals = DummyFieldHolder::new();
         self.game_start = true;
@@ -1932,6 +1992,45 @@ impl Game {
         Ok(Default::default())
     }
 
+    /// gm8player: runs one of the frame's events. In GameMaker: Studio, only instances that are already there when
+    /// it begins run it (see instancelist.rs).
+    fn gms_phase(&mut self, run: fn(&mut Self) -> gml::Result<()>) -> gml::Result<()> {
+        let previous = self.room.instance_list.gms_begin_phase();
+        let result = run(self);
+        self.room.instance_list.gms_end_phase(previous);
+        result
+    }
+
+    /// gm8player: GameMaker: Studio moves sprite animations on at the start of each frame, before the begin step,
+    /// object by object. As an animation goes past its last frame, or before its first when going backwards, the
+    /// instance's Animation End event runs.
+    fn gms_animate(&mut self) -> gml::Result<()> {
+        for object_id in 0..self.assets.objects.len() as ID {
+            let mut iter = self.room.instance_list.iter_by_object(object_id);
+            while let Some(handle) = iter.next(&self.room.instance_list) {
+                let instance = self.room.instance_list.get(handle);
+                let frames = Real::from(
+                    self.assets.sprites.get_asset(instance.sprite_index.get()).map_or(0, |s| s.frames.len()) as f64,
+                );
+                let index = crate::instance::stored(instance.image_index.get() + instance.image_speed.get());
+                let ended = if index >= frames {
+                    instance.image_index.set(index - frames);
+                    true
+                } else if index < Real::from(0) {
+                    instance.image_index.set(index + frames);
+                    true
+                } else {
+                    instance.image_index.set(index);
+                    false
+                };
+                if ended {
+                    self.run_instance_event(ev::OTHER, 7, handle, handle, None)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Runs a frame loop and draws the screen. Exits immediately, without waiting for any FPS limitation.
     pub fn frame(&mut self) -> gml::Result<()> {
         // gm8player: GameMaker: Studio's audio fades (see gms/kernel.rs)
@@ -1942,6 +2041,14 @@ impl Game {
         if self.esc_close_game && self.input.keyboard_lastkey() == input::Button::Escape as u8 {
             self.scene_change = Some(SceneChange::End);
             return Ok(());
+        }
+
+        // gm8player: GameMaker: Studio moves sprite animations on first
+        if self.gms.is_some() {
+            self.gms_phase(Self::gms_animate)?;
+            if self.scene_change.is_some() {
+                return Ok(());
+            }
         }
 
         // Update xprevious and yprevious for all instances
@@ -2016,31 +2123,31 @@ impl Game {
         }
 
         // Alarm events
-        self.run_alarms()?;
+        self.gms_phase(Self::run_alarms)?;
         if self.scene_change.is_some() {
             return Ok(());
         }
 
         // Key events
-        self.run_keyboard_events()?;
+        self.gms_phase(Self::run_keyboard_events)?;
         if self.scene_change.is_some() {
             return Ok(());
         }
 
         // Key press events
-        self.run_key_press_events()?;
+        self.gms_phase(Self::run_key_press_events)?;
         if self.scene_change.is_some() {
             return Ok(());
         }
 
         // Key release events
-        self.run_key_release_events()?;
+        self.gms_phase(Self::run_key_release_events)?;
         if self.scene_change.is_some() {
             return Ok(());
         }
 
         // All mouse events
-        self.run_mouse_events()?;
+        self.gms_phase(Self::run_mouse_events)?;
         if self.scene_change.is_some() {
             return Ok(());
         }
@@ -2050,6 +2157,10 @@ impl Game {
         if self.scene_change.is_some() {
             return Ok(());
         }
+
+        // gm8player: GameMaker: Studio's instances leave or move in its lists before the step and the drawing (see
+        // instancelist.rs)
+        self.room.instance_list.gms_process();
 
         // Step event
         self.run_object_event(ev::STEP, 0, None)?;
@@ -2068,13 +2179,13 @@ impl Game {
         }
 
         // Outside room, intersect boundary, outside/intersect view
-        self.run_bound_events()?;
+        self.gms_phase(Self::run_bound_events)?;
         if self.scene_change.is_some() {
             return Ok(());
         }
 
         // Run collision events
-        self.run_collisions()?;
+        self.gms_phase(Self::run_collisions)?;
         if self.scene_change.is_some() {
             return Ok(());
         }
@@ -2096,6 +2207,8 @@ impl Game {
         // Clear out any deleted instances
         self.room.instance_list.remove_with(|instance| instance.state.get() == InstanceState::Deleted);
 
+        self.room.instance_list.gms_process();
+
         // Draw everything, including running draw events
         if self.auto_draw {
             self.draw()?;
@@ -2109,7 +2222,7 @@ impl Game {
 
         // Advance sprite animations
         let mut iter = self.room.instance_list.iter_by_drawing();
-        while let Some(handle) = iter.next(&self.room.instance_list) {
+        while let Some(handle) = iter.next(&self.room.instance_list).filter(|_| self.gms.is_none()) {
             let instance = self.room.instance_list.get(handle);
             let new_index = instance.image_index.get() + instance.image_speed.get();
             instance.image_index.set(new_index);
@@ -2149,10 +2262,26 @@ impl Game {
                         self.input.button_release(vk, true);
                     }
                 }
+                // gm8player: what a GameMaker: Studio game's keyboard_key_press and keyboard_key_release did in the
+                // last frame (see gms/kernel.rs)
+                if let Some(runner) = self.gms.as_mut() {
+                    for (press, vk) in std::mem::take(&mut runner.state.key_messages) {
+                        if press {
+                            self.input.key_message(vk);
+                        } else {
+                            self.input.key_up_message(vk);
+                        }
+                    }
+                }
                 let mut close = false;
                 for event in self.window.events().into_iter().copied() {
                     match event {
-                        Event::KeyboardDown(key) => self.input.button_press(input::ramen2vk(key), true),
+                        Event::KeyboardDown(key) => {
+                            let vk = input::ramen2vk(key);
+                            self.input.button_press(vk, true);
+                            // gm8player: and the character it types (keyboard_lastchar, keyboard_string)
+                            self.input.type_key(vk);
+                        },
                         Event::KeyboardUp(key) => self.input.button_release(input::ramen2vk(key), true),
                         Event::MouseMove((x, y)) => {
                             let position = self.window_to_game(i32::from(x), i32::from(y));
@@ -2422,7 +2551,10 @@ impl Game {
         self.input.mouse_move_to((frame.mouse_x as i32, frame.mouse_y as i32));
         for ev in frame.inputs.iter() {
             match ev {
-                replay::Input::KeyPress(v) => self.input.button_press(*v as u8, true),
+                replay::Input::KeyPress(v) => {
+                    self.input.button_press(*v as u8, true);
+                    self.input.type_key(*v as u8);
+                },
                 replay::Input::KeyRelease(v) => self.input.button_release(*v as u8, true),
                 replay::Input::MousePress(b) => self.input.mouse_press(*b as i8, true),
                 replay::Input::MouseRelease(b) => self.input.mouse_release(*b as i8, true),
@@ -2647,10 +2779,123 @@ impl Game {
     }
 
     // Checks for collision between two instances
+    /// gm8player: whether a GameMaker: Studio sprite's mask is precise. Other masks collide with their bounding box.
+    fn gms_precise(&self, sprite_index: i32) -> bool {
+        self.gms.as_ref().map_or(false, |r| {
+            usize::try_from(sprite_index).ok().and_then(|i| r.state.precise_sprites.get(i)).copied().unwrap_or(false)
+        })
+    }
+
+    /// gm8player: the sprite an instance collides with
+    fn mask_sprite(&self, inst: &Instance) -> Option<(i32, &asset::Sprite)> {
+        let index = if inst.mask_index.get() < 0 { inst.sprite_index.get() } else { inst.mask_index.get() };
+        self.assets.sprites.get_asset(index).map(|s| (index, s.as_ref()))
+    }
+
+    /// gm8player: whether an instance's precise mask covers a point, in GameMaker: Studio. The point is rounded to whole
+    /// pixels, halves to even, then turned into the mask's own pixels by the instance's 32-bit angle and its scale.
+    /// Fitted to every grid of points the real runner tested in gmsref/reference.txt.
+    fn gms_mask_hit(inst: &Instance, sprite: &asset::Sprite, px: f64, py: f64) -> bool {
+        let collider = if sprite.per_frame_colliders && !sprite.colliders.is_empty() {
+            let frame = inst.image_index.get().into_inner().floor() as i64;
+            sprite.colliders.get(frame.rem_euclid(sprite.colliders.len() as i64) as usize)
+        } else {
+            sprite.colliders.first()
+        };
+        let Some(collider) = collider else { return false };
+        let round = |v: f64| if (v - v.trunc()).abs() == 0.5 { 2.0 * (v / 2.0).round() } else { v.round() };
+        let (wx, wy) = (round(px) - inst.x.get().into_inner(), round(py) - inst.y.get().into_inner());
+        let angle = inst.image_angle.get();
+        let (rx, ry) = if angle == Real::from(0.0) {
+            (wx, wy)
+        } else {
+            let r = crate::instance::gms_radians(angle);
+            let (cos, sin) = (crate::instance::cos32(r) as f64, crate::instance::sin32(r) as f64);
+            (wx * cos - wy * sin, wx * sin + wy * cos)
+        };
+        let lx = (rx / inst.image_xscale.get().into_inner() + f64::from(sprite.origin_x)).floor();
+        let ly = (ry / inst.image_yscale.get().into_inner() + f64::from(sprite.origin_y)).floor();
+        if !(lx >= 0.0 && ly >= 0.0 && lx < f64::from(collider.width) && ly < f64::from(collider.height)) {
+            return false
+        }
+        collider.data.get(ly as usize * collider.width as usize + lx as usize).copied().unwrap_or(false)
+    }
+
+    /// gm8player: GameMaker: Studio's collision between two instances: their bounding boxes overlap, and where a mask
+    /// is precise, it covers a pixel both boxes cover
+    fn gms_check_collision(&self, i1: usize, i2: usize) -> bool {
+        let (inst1, inst2) = (self.room.instance_list.get(i1), self.room.instance_list.get(i2));
+        let (Some((m1, sprite1)), Some((m2, sprite2))) = (self.mask_sprite(inst1), self.mask_sprite(inst2)) else {
+            return false
+        };
+        inst1.update_bbox(Some(sprite1));
+        inst2.update_bbox(Some(sprite2));
+        if inst1.bbox_right < inst2.bbox_left
+            || inst2.bbox_right < inst1.bbox_left
+            || inst1.bbox_bottom < inst2.bbox_top
+            || inst2.bbox_bottom < inst1.bbox_top
+        {
+            return false
+        }
+        let (p1, p2) = (self.gms_precise(m1), self.gms_precise(m2));
+        if !p1 && !p2 {
+            return true
+        }
+        let top = inst1.bbox_top.get().max(inst2.bbox_top.get());
+        let bottom = inst1.bbox_bottom.get().min(inst2.bbox_bottom.get());
+        let left = inst1.bbox_left.get().max(inst2.bbox_left.get());
+        let right = inst1.bbox_right.get().min(inst2.bbox_right.get());
+        (top..=bottom).any(|y| {
+            (left..=right).any(|x| {
+                let (x, y) = (f64::from(x), f64::from(y));
+                (!p1 || Self::gms_mask_hit(inst1, sprite1, x, y)) && (!p2 || Self::gms_mask_hit(inst2, sprite2, x, y))
+            })
+        })
+    }
+
+    /// gm8player: GameMaker: Studio's collision with a point: in the bounding box (so 79.5 is in a box whose right edge
+    /// is 79), and with `precise`, on a precise mask
+    fn gms_check_collision_point(&self, inst: usize, x: f64, y: f64, precise: bool) -> bool {
+        let inst = self.room.instance_list.get(inst);
+        let Some((index, sprite)) = self.mask_sprite(inst) else { return false };
+        inst.update_bbox(Some(sprite));
+        let inside = x >= f64::from(inst.bbox_left.get())
+            && x < f64::from(inst.bbox_right.get()) + 1.0
+            && y >= f64::from(inst.bbox_top.get())
+            && y < f64::from(inst.bbox_bottom.get()) + 1.0;
+        inside && (!precise || !self.gms_precise(index) || Self::gms_mask_hit(inst, sprite, x, y))
+    }
+
+    /// gm8player: GameMaker: Studio's collision with a rectangle (left, top, right, bottom): it covers the points from
+    /// its left to its right edge as collision_point takes them, and for a precise mask, the pixels from its corners
+    /// rounded halves to even
+    pub fn gms_check_collision_rectangle(&self, inst: usize, rect: (f64, f64, f64, f64), precise: bool) -> bool {
+        let inst = self.room.instance_list.get(inst);
+        let Some((index, sprite)) = self.mask_sprite(inst) else { return false };
+        inst.update_bbox(Some(sprite));
+        let (left, right) = (inst.bbox_left.get(), inst.bbox_right.get());
+        let (top, bottom) = (inst.bbox_top.get(), inst.bbox_bottom.get());
+        let (rl, rt, rr, rb) = rect;
+        if !(rr >= f64::from(left) && rl < f64::from(right) + 1.0 && rb >= f64::from(top) && rt < f64::from(bottom) + 1.0)
+        {
+            return false
+        }
+        if !precise || !self.gms_precise(index) {
+            return true
+        }
+        let round = |v: f64| (if (v - v.trunc()).abs() == 0.5 { 2.0 * (v / 2.0).round() } else { v.round() }) as i64;
+        let (x0, x1) = (round(rl).max(left.into()), round(rr).min(right.into()));
+        let (y0, y1) = (round(rt).max(top.into()), round(rb).min(bottom.into()));
+        (y0..=y1).any(|y| (x0..=x1).any(|x| Self::gms_mask_hit(inst, sprite, x as f64, y as f64)))
+    }
+
     pub fn check_collision(&self, i1: usize, i2: usize) -> bool {
         // Don't check for collision with yourself
         if i1 == i2 {
             return false;
+        }
+        if self.gms.is_some() {
+            return self.gms_check_collision(i1, i2)
         }
         // Get the sprite masks we're going to use and update instances' bbox vars
         let inst1 = self.room.instance_list.get(i1);
@@ -2761,6 +3006,9 @@ impl Game {
 
     // Checks if an instance is colliding with a point
     pub fn check_collision_point(&self, inst: usize, x: Real, y: Real, precise: bool) -> bool {
+        if self.gms.is_some() {
+            return self.gms_check_collision_point(inst, x.into_inner(), y.into_inner(), precise)
+        }
         // Get sprite mask, update bbox
         let inst = self.room.instance_list.get(inst);
         let sprite = self

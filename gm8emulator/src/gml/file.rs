@@ -126,6 +126,11 @@ impl TextHandle {
         }
     }
 
+    /// gm8player: the file being read, for GameMaker: Studio's file_text_read_real (gms/ini.rs)
+    pub fn reader(&mut self) -> Result<&mut BufReader<File>> {
+        self.get_reader()
+    }
+
     fn get_writer(&mut self) -> Result<&mut BufWriter<File>> {
         match self {
             Self::Write(f) => Ok(f),

@@ -1,0 +1,14 @@
+restart o_main 100002 game_start (after restart) t0
+restart globals kept = 3ff0000000000000 1
+restart global.kept = 4014000000000000 5
+restart sound playing = 0000000000000000 0
+restart persistent instances = 0000000000000000 0
+restart clocks = 3ff0000000000000 1
+restart old list exists = 3ff0000000000000 1
+restart new list = 4031000000000000 17
+restart seed = 4088480000000000 777
+restart random = 3fde8467fe000000 0.48
+restart room = 'r_init'
+END
+start room creation code
+game end (clock)

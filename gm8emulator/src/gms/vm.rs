@@ -230,7 +230,12 @@ pub struct Program {
     strings: Box<[gml::String]>,
     names: Vec<String>,
     name_ids: HashMap<String, u32>,
+    /// Names the code never uses, given IDs when variable_global_set and friends set them
+    extra_names: RefCell<HashMap<String, u32>>,
 }
+
+/// Where the IDs of names the code doesn't use start
+const EXTRA_NAMES: u32 = 0x4000_0000;
 
 impl Program {
     pub fn new(data: GmsData) -> Self {
@@ -266,7 +271,7 @@ impl Program {
             })
             .collect();
         let strings = data.strings.iter().map(|s| gml::String::from(&s[..])).collect();
-        Self { data, vars, funcs, strings, names, name_ids }
+        Self { data, vars, funcs, strings, names, name_ids, extra_names: RefCell::new(HashMap::new()) }
     }
 
     /// Functions the game calls that aren't supported, and built-in variables it uses that aren't
@@ -297,6 +302,21 @@ impl Program {
     /// The ID a variable name has, if the game uses it
     pub fn name_id(&self, name: &str) -> Option<u32> {
         self.name_ids.get(name).copied()
+    }
+
+    /// The ID a variable name has, if the game uses it or set it by name
+    fn named(&self, name: &str) -> Option<u32> {
+        self.name_id(name).or_else(|| self.extra_names.borrow().get(name).copied())
+    }
+
+    /// The ID for a variable name, giving one to a name the code never uses
+    fn named_or_add(&self, name: &str) -> u32 {
+        if let Some(id) = self.named(name) {
+            return id
+        }
+        let mut extra = self.extra_names.borrow_mut();
+        let next = EXTRA_NAMES + extra.len() as u32;
+        *extra.entry(name.to_string()).or_insert(next)
     }
 
     fn var(&self, reference: u32) -> gml::Result<VarRef> {
@@ -804,6 +824,45 @@ impl Game {
         }
     }
 
+    /// A variable by name (variable_global_get, variable_instance_get and friends), or None if it isn't set or the
+    /// instance doesn't exist
+    pub fn gms_named_var(&mut self, context: &mut Context, target: i32, name: &str) -> gml::Result<Option<Var>> {
+        let program = self.gms_program()?;
+        if target == gml::GLOBAL {
+            return Ok(program.named(name).and_then(|id| self.gms.as_ref()?.globals.get(&id).cloned()))
+        }
+        let Ok(handle) = self.gms_read_target(target, context) else { return Ok(None) };
+        if let Some(var) = mappings::get_instance_variable_by_name(name.as_bytes()).copied() {
+            return self.get_instance_var(handle, &var, 0, context).map(|v| Some(Var::from_value(&v)))
+        }
+        Ok(program.named(name).and_then(|id| self.room.instance_list.get(handle).gms_vars.borrow().get(&id).cloned()))
+    }
+
+    /// Sets a variable by name (variable_global_set, variable_instance_set)
+    pub fn gms_set_named_var(&mut self, context: &mut Context, target: i32, name: &str, value: Var) -> gml::Result<()> {
+        let program = self.gms_program()?;
+        if target != gml::GLOBAL {
+            if let Some(var) = mappings::get_instance_variable_by_name(name.as_bytes()).copied() {
+                let value = value.to_value();
+                for handle in self.gms_write_targets(target, context)? {
+                    self.set_instance_var(handle, &var, 0, value.clone(), context)?;
+                }
+                return Ok(())
+            }
+        }
+        let id = program.named_or_add(name);
+        if target == gml::GLOBAL {
+            if let Some(runner) = self.gms.as_mut() {
+                runner.globals.insert(id, value);
+            }
+            return Ok(())
+        }
+        for handle in self.gms_write_targets(target, context)? {
+            self.room.instance_list.get(handle).gms_vars.borrow_mut().insert(id, value.clone());
+        }
+        Ok(())
+    }
+
     /// The instance to read a variable from
     fn gms_read_target(&self, target: i32, context: &Context) -> gml::Result<usize> {
         let list = &self.room.instance_list;
@@ -849,12 +908,7 @@ impl Game {
                 }
             },
             id if id >= 100_000 => out.extend(list.get_by_instid(id)),
-            object if object >= 0 => {
-                let mut iter = list.iter_by_identity(object);
-                while let Some(handle) = iter.next(list) {
-                    out.push(handle);
-                }
-            },
+            object if object >= 0 => out = list.gms_with_order(object),
             _ => (),
         }
         out
@@ -902,14 +956,23 @@ fn arithmetic(opcode: u8, left: Var, right: Var) -> gml::Result<Var> {
         (op::MUL, Var::Real(x), Var::Real(y)) => Ok(Var::Real(x * y)),
         (op::DIV | op::REM | op::MOD, Var::Real(_), Var::Real(y)) if y == 0.0 => Err(error("division by zero".into())),
         (op::DIV, Var::Real(x), Var::Real(y)) => Ok(Var::Real(x / y)),
-        // The `div` operator
-        (op::REM, Var::Real(x), Var::Real(y)) => Ok(Var::Real((x / y).trunc())),
+        // The `div` operator, which divides the numbers made integers (7.9 div 2.9 is 3; gmsref/reference.txt)
+        (op::REM, Var::Real(_), Var::Real(y)) if y as i64 == 0 => Err(error("division by zero".into())),
+        (op::REM, Var::Real(x), Var::Real(y)) => integers(|a, b| a.wrapping_div(b), x, y),
         (op::MOD, Var::Real(x), Var::Real(y)) => Ok(Var::Real(x % y)),
         (op::AND, Var::Real(x), Var::Real(y)) => integers(|a, b| a & b, x, y),
         (op::OR, Var::Real(x), Var::Real(y)) => integers(|a, b| a | b, x, y),
         (op::XOR, Var::Real(x), Var::Real(y)) => integers(|a, b| a ^ b, x, y),
-        (op::SHL, Var::Real(x), Var::Real(y)) => integers(|a, b| a.wrapping_shl(b as u32), x, y),
-        (op::SHR, Var::Real(x), Var::Real(y)) => integers(|a, b| a.wrapping_shr(b as u32), x, y),
+        // Shifts go by the low byte of the count, and one by 64 or more shifts every bit out. A right shift keeps the
+        // sign and gives an unsigned result: -8 >> 1 is 2^64 - 4. (gmsref/reference.txt)
+        (op::SHL, Var::Real(x), Var::Real(y)) => {
+            let count = y as i64 as u8;
+            Ok(Var::Real(if count >= 64 { 0.0 } else { ((x as i64) << count) as f64 }))
+        },
+        (op::SHR, Var::Real(x), Var::Real(y)) => {
+            let count = (y as i64 as u8).min(63);
+            Ok(Var::Real(((x as i64) >> count) as u64 as f64))
+        },
         (opcode, left, right) => Err(error(format!(
             "can't use operator {:#04x} on {} and {}",
             opcode,

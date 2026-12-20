@@ -1,6 +1,7 @@
 use crate::{
     gml,
     instance::{Instance, InstanceState},
+    math::Real,
     tile::Tile,
     types::ID,
 };
@@ -95,6 +96,14 @@ impl<T> ChunkList<T> {
         });
     }
 
+    /// gm8player: removes an element and gives it back
+    fn take(&mut self, idx: usize) -> Option<T> {
+        let chunk = self.0.get_mut(idx / CHUNK_SIZE)?;
+        let element = chunk.slots[idx % CHUNK_SIZE].take()?;
+        chunk.vacant += 1;
+        Some(element)
+    }
+
     fn remove_with(&mut self, mut f: impl FnMut(&T) -> bool) -> usize {
         let mut count = 0;
         for chunk in self.iter_mut() {
@@ -162,19 +171,59 @@ pub struct InstanceList {
     draw_order: Vec<usize>,
     object_id_map: HashMap<ID, Vec<usize>>, // Object ID <-> Count
     object_id_map_inherit: HashMap<ID, Vec<usize>>,
+    /// gm8player: set in a GameMaker: Studio game, which orders its instances differently (see `GmsOrder`)
+    #[serde(skip)]
+    gms: Option<Box<GmsOrder>>,
+}
+
+/// gm8player: how GameMaker: Studio 1.4 keeps its instances, as its own runner shows them (gmsref/reference.txt):
+/// - `draw_order` stays sorted by depth, highest first, and a new instance goes in at once before the others of its
+///   depth. Drawing and `with (all)` go through it in this order; the room's start and end events go through it
+///   backwards.
+/// - Each object's list (`object_id_map`, and `object_id_map_inherit` with its children's instances) is in the order
+///   instances joined it: the order its events run in and `instance_find` counts in. An instance only runs an event
+///   if it was in the list when the event began (see `gms_begin_phase`).
+/// - `with (object)` goes first through the instances activated since the last `gms_process`, last activated first,
+///   then through the rest of the object's list backwards, newest first. When that makes exactly two instances, it
+///   goes through them the other way round.
+/// - A change of depth only moves an instance in `draw_order` later, in `gms_process`, which runs before the step and
+///   before drawing. It then goes before the others of its depth.
+/// - A deactivated instance is skipped at once but only taken out of the lists in `gms_process`. Activated before that,
+///   it keeps its places. Activated after, it comes back into the lists in the next `gms_process`, as the newest
+///   instance of its object, and before the others of its depth in `draw_order`. Instances come back in the order
+///   they're kept out of the lists in: the ones that left together in the order they had in `draw_order`, but
+///   backwards, and after the ones that left later.
+#[derive(Clone, Default)]
+struct GmsOrder {
+    /// Counts instances joining object lists, for `Instance::gms_serial`
+    serial: u64,
+    /// Instances that joined their object's list from this serial on don't run the event being run
+    phase_limit: u64,
+    /// Instances whose depth changed since the last `gms_process`, in that order
+    depth_changed: std::cell::RefCell<Vec<usize>>,
+    /// Instances activated since the last `gms_process`, last activated first, for `with (object)`
+    activated: Vec<usize>,
+    /// Deactivated instances that were taken out of the lists, in the order they come back in
+    detached: Vec<usize>,
 }
 
 // generic purpose non-borrowing iterators
-pub struct ILIterDrawOrder(usize, usize);
-pub struct ILIterInactive(usize, usize);
+pub struct ILIterDrawOrder(usize, usize, Option<std::rc::Rc<[usize]>>);
+pub struct ILIterInactive(usize, usize, Option<Vec<usize>>);
 impl ILIterDrawOrder {
     pub fn next(&mut self, list: &InstanceList) -> Option<usize> {
-        nb_il_iter(&list.draw_order[..self.1], &mut self.0, &list, InstanceState::Active)
+        match &self.2 {
+            Some(snapshot) => nb_il_iter(snapshot, &mut self.0, &list, InstanceState::Active),
+            None => nb_il_iter(&list.draw_order[..self.1], &mut self.0, &list, InstanceState::Active),
+        }
     }
 }
 impl ILIterInactive {
     pub fn next(&mut self, list: &InstanceList) -> Option<usize> {
-        nb_il_iter(&list.draw_order[..self.1], &mut self.0, &list, InstanceState::Inactive)
+        match &self.2 {
+            Some(snapshot) => nb_il_iter(snapshot, &mut self.0, &list, InstanceState::Inactive),
+            None => nb_il_iter(&list.draw_order[..self.1], &mut self.0, &list, InstanceState::Inactive),
+        }
     }
 }
 
@@ -184,13 +233,16 @@ pub struct IdentityIter {
     position: usize,
     object_index: ID,
     state: InstanceState,
+    /// gm8player: in a GameMaker: Studio game, the instances in its order (see `InstanceList::gms_identity_order`)
+    gms_order: Option<Vec<usize>>,
 }
 impl IdentityIter {
     pub fn next(&mut self, list: &InstanceList) -> Option<usize> {
+        if let Some(order) = &self.gms_order {
+            return nb_il_iter(order, &mut self.position, list, self.state)
+        }
         if self.position < self.count {
-            list.object_id_map_inherit
-                .get(&self.object_index)
-                .and_then(|v| nb_il_iter(v, &mut self.position, list, self.state))
+            list.object_id_map_inherit.get(&self.object_index).and_then(|v| nb_il_iter(v, &mut self.position, list, self.state))
         } else {
             None
         }
@@ -209,9 +261,20 @@ pub struct ObjectIter {
 impl ObjectIter {
     pub fn next(&mut self, list: &InstanceList) -> Option<usize> {
         if self.position < self.count {
-            list.object_id_map
-                .get(&self.object_index)
-                .and_then(|v| nb_il_iter(v, &mut self.position, list, InstanceState::Active))
+            list.object_id_map.get(&self.object_index).and_then(|v| match &list.gms {
+                // gm8player: GameMaker: Studio skips instances that joined after the event began
+                Some(gms) => {
+                    let found = v.get(self.position..)?.iter().enumerate().find(|(_, &h)| {
+                        let instance = list.get(h);
+                        instance.state.get() == InstanceState::Active && instance.gms_serial.get() < gms.phase_limit
+                    });
+                    found.map(|(offset, &h)| {
+                        self.position += offset + 1;
+                        h
+                    })
+                },
+                None => nb_il_iter(v, &mut self.position, list, InstanceState::Active),
+            })
         } else {
             None
         }
@@ -225,7 +288,155 @@ impl InstanceList {
             draw_order: Vec::new(),
             object_id_map: HashMap::new(),
             object_id_map_inherit: HashMap::new(),
+            gms: None,
         }
+    }
+
+    /// gm8player: a list that orders its instances as GameMaker: Studio does
+    pub fn new_gms() -> Self {
+        Self { gms: Some(Box::new(GmsOrder { phase_limit: u64::MAX, ..Default::default() })), ..Self::new() }
+    }
+
+    pub fn is_gms(&self) -> bool {
+        self.gms.is_some()
+    }
+
+    /// gm8player: starts running an event in a GameMaker: Studio game, which only instances already in their object's
+    /// list run. Returns what to give `gms_end_phase` afterwards.
+    pub fn gms_begin_phase(&mut self) -> u64 {
+        match &mut self.gms {
+            Some(gms) => std::mem::replace(&mut gms.phase_limit, gms.serial),
+            None => u64::MAX,
+        }
+    }
+
+    pub fn gms_end_phase(&mut self, previous: u64) {
+        if let Some(gms) = &mut self.gms {
+            gms.phase_limit = previous;
+        }
+    }
+
+    /// gm8player: notes that an instance's depth changed in a GameMaker: Studio game, for `gms_process`
+    pub fn gms_depth_changed(&self, handle: usize) {
+        if let Some(gms) = &self.gms {
+            let mut changed = gms.depth_changed.borrow_mut();
+            if !changed.contains(&handle) {
+                changed.push(handle);
+            }
+        }
+    }
+
+    /// gm8player: where an instance of this depth goes in `draw_order`: before the others of its depth
+    fn gms_depth_slot(&self, depth: Real) -> usize {
+        let sorted = self.gms.as_ref().map_or(true, |gms| gms.depth_changed.borrow().is_empty());
+        if sorted {
+            self.draw_order.partition_point(|&h| self.get(h).depth.get() > depth)
+        } else {
+            // some instances aren't where their depth says yet, so look as GameMaker: Studio would, from the front
+            self.draw_order.iter().position(|&h| self.get(h).depth.get() <= depth).unwrap_or(self.draw_order.len())
+        }
+    }
+
+    /// gm8player: adds an instance to its object's lists, as the newest
+    fn gms_join_objects(&mut self, handle: usize) {
+        if let Some(gms) = &mut self.gms {
+            self.chunks.get(handle).unwrap().gms_serial.set(gms.serial);
+            gms.serial += 1;
+        }
+        let instance = self.get(handle);
+        let object_id = instance.object_index.get();
+        let parents = instance.parents.clone();
+        self.object_id_map.entry(object_id).or_insert(Vec::new()).push(handle);
+        for &parent in parents.borrow().iter() {
+            self.object_id_map_inherit.entry(parent).or_insert(Vec::new()).push(handle);
+        }
+    }
+
+    /// gm8player: what GameMaker: Studio does before the step and before drawing: deactivated instances leave the
+    /// lists, instances whose depth changed go before the others of their depth, and activated instances that had left
+    /// the lists come back into them
+    pub fn gms_process(&mut self) {
+        let mut gms = match self.gms.take() {
+            Some(gms) => gms,
+            None => return,
+        };
+        // deactivated instances leave all lists
+        let inactive = |list: &Self, h: &usize| list.get(*h).state.get() == InstanceState::Inactive;
+        let leaving: Vec<usize> = self.draw_order.iter().filter(|h| inactive(self, h)).copied().collect();
+        if !leaving.is_empty() {
+            self.draw_order.retain(|h| !leaving.contains(h));
+            for list in self.object_id_map.values_mut().chain(self.object_id_map_inherit.values_mut()) {
+                list.retain(|h| !leaving.contains(h));
+            }
+            gms.detached.splice(0..0, leaving.into_iter().rev());
+        }
+        // depth changes, then activated instances, each going before the others of its depth
+        let changed = std::mem::take(&mut *gms.depth_changed.borrow_mut());
+        let returning: Vec<usize> = gms.detached.iter().copied().filter(|h| !inactive(self, h)).collect();
+        if !returning.is_empty() {
+            gms.detached.retain(|h| inactive(self, h));
+        }
+        gms.activated.clear();
+        self.gms = Some(gms);
+        for handle in changed {
+            if let Some(position) = self.draw_order.iter().position(|&h| h == handle) {
+                self.draw_order.remove(position);
+                let slot = self.gms_depth_slot(self.get(handle).depth.get());
+                self.draw_order.insert(slot, handle);
+            }
+        }
+        for handle in returning {
+            self.gms_join_objects(handle);
+            let slot = self.gms_depth_slot(self.get(handle).depth.get());
+            self.draw_order.insert(slot, handle);
+        }
+    }
+
+    /// gm8player: the active instances of an object and its children, in the order `with` goes through them in
+    /// GameMaker: Studio (see `GmsOrder`), but without turning two instances round
+    fn gms_identity_order(&self, object_index: ID) -> Vec<usize> {
+        let gms = match &self.gms {
+            Some(gms) => gms,
+            None => return Vec::new(),
+        };
+        let active = |h: usize| self.get(h).state.get() == InstanceState::Active;
+        let mut order: Vec<usize> = gms
+            .activated
+            .iter()
+            .copied()
+            .filter(|&h| active(h) && self.get(h).parents.borrow().contains(&object_index))
+            .collect();
+        let activated = order.len();
+        if let Some(list) = self.object_id_map_inherit.get(&object_index) {
+            let recent = &order[..activated];
+            let rest: Vec<usize> = list.iter().rev().copied().filter(|&h| active(h) && !recent.contains(&h)).collect();
+            order.extend(rest);
+        }
+        order
+    }
+
+    /// gm8player: the instances `with (object)` goes through in GameMaker: Studio, in its order (see `GmsOrder`)
+    pub fn gms_with_order(&self, object_index: ID) -> Vec<usize> {
+        let mut order = self.gms_identity_order(object_index);
+        if order.len() == 2 {
+            order.swap(0, 1);
+        }
+        order
+    }
+
+    /// gm8player: the instances in `draw_order` as they are now, to draw them even if new ones come in while doing so
+    pub fn iter_by_drawing_snapshot(&self) -> ILIterDrawOrder {
+        ILIterDrawOrder(0, self.draw_order.len(), Some(self.draw_order.as_slice().into()))
+    }
+
+    /// gm8player: the active instances from the back of `draw_order`, which is how GameMaker: Studio runs a room's
+    /// start and end events
+    pub fn draw_order_backwards(&self) -> Vec<usize> {
+        self.iter_draw_order_backwards().collect()
+    }
+
+    pub fn iter_draw_order_backwards(&self) -> impl Iterator<Item = usize> + '_ {
+        self.draw_order.iter().rev().copied().filter(|&h| self.get(h).state.get() == InstanceState::Active)
     }
 
     pub fn get(&self, idx: usize) -> &Instance {
@@ -235,18 +446,27 @@ impl InstanceList {
     pub fn get_by_instid(&self, instance_index: ID) -> Option<usize> {
         // gm8 will check the entire instance list if the first one doesn't match
         // instances shouldn't have matching ids anyway so eh it's faster to short circuit
+        // gm8player: in GameMaker: Studio, also activated instances still out of the lists
+        let detached = self.gms.as_ref().map_or(&[][..], |gms| gms.detached.as_slice());
         self.draw_order
             .iter()
+            .chain(detached.iter())
             .copied()
             .find(|&inst| self.get(inst).id.get() == instance_index)
             .filter(|&inst| self.get(inst).state.get() == InstanceState::Active)
     }
 
     pub fn count(&self, object_index: ID) -> usize {
-        self.object_id_map_inherit
-            .get(&object_index)
-            .map(|v| v.iter().filter(|&&inst_idx| self.get(inst_idx).state.get() == InstanceState::Active).count())
-            .unwrap_or_default()
+        // gm8player: GameMaker: Studio only counts activated instances once they're back in the lists
+        let active = |h: &usize| self.get(*h).state.get() == InstanceState::Active;
+        self.object_id_map_inherit.get(&object_index).map(|v| v.iter().filter(|h| active(h)).count()).unwrap_or_default()
+    }
+
+    /// gm8player: the `n`th active instance of an object or its children in GameMaker: Studio, which counts in the
+    /// order they joined the object's list
+    pub fn gms_find(&self, object_index: ID, n: usize) -> Option<usize> {
+        let active = |h: &usize| self.get(*h).state.get() == InstanceState::Active;
+        self.object_id_map_inherit.get(&object_index)?.iter().filter(|h| active(h)).nth(n).copied()
     }
 
     pub fn any_active(&self) -> bool {
@@ -282,11 +502,26 @@ impl InstanceList {
     }
 
     pub fn iter_by_drawing(&self) -> ILIterDrawOrder {
-        ILIterDrawOrder(0, self.draw_order.len())
+        ILIterDrawOrder(0, self.draw_order.len(), None)
     }
 
     pub fn iter_inactive(&self) -> ILIterInactive {
-        ILIterInactive(0, self.draw_order.len())
+        match &self.gms {
+            // gm8player: in GameMaker: Studio, the ones still in the lists in the order they joined them, which is how
+            // activating them puts them in `GmsOrder::activated` (gmsref), then the ones that have left the lists
+            Some(gms) => {
+                let mut all: Vec<usize> = self
+                    .draw_order
+                    .iter()
+                    .copied()
+                    .filter(|&h| self.get(h).state.get() == InstanceState::Inactive)
+                    .collect();
+                all.sort_by_key(|&h| self.get(h).gms_serial.get());
+                all.extend(gms.detached.iter().copied());
+                ILIterInactive(0, 0, Some(all))
+            },
+            None => ILIterInactive(0, self.draw_order.len(), None),
+        }
     }
 
     pub fn iter_by_identity(&self, object_index: ID) -> IdentityIter {
@@ -295,6 +530,7 @@ impl InstanceList {
             position: 0,
             object_index,
             state: InstanceState::Active,
+            gms_order: self.gms.as_ref().map(|_| self.gms_identity_order(object_index)),
         }
     }
 
@@ -307,6 +543,14 @@ impl InstanceList {
     }
 
     pub fn insert(&mut self, el: Instance) -> usize {
+        if self.gms.is_some() {
+            // gm8player: GameMaker: Studio puts a new instance before the others of its depth
+            let slot = self.gms_depth_slot(el.depth.get());
+            let value = self.chunks.insert(el);
+            self.draw_order.insert(slot, value);
+            self.gms_join_objects(value);
+            return value
+        }
         let object_id = el.object_index.get();
         let value = self.chunks.insert(el);
         self.draw_order.push(value);
@@ -326,6 +570,10 @@ impl InstanceList {
     }
 
     pub fn refresh_maps(&mut self) {
+        if self.gms.is_some() {
+            // gm8player: GameMaker: Studio's lists change as instances come and go (see `GmsOrder`)
+            return
+        }
         self.object_id_map.clear();
         self.object_id_map_inherit.clear();
 
@@ -354,6 +602,12 @@ impl InstanceList {
         let instance = self.get(handle);
         if instance.state.get() == InstanceState::Inactive {
             instance.state.set(InstanceState::Active);
+            // gm8player: in GameMaker: Studio, `with` goes through it first until the next `gms_process`, which also
+            // puts it back into the lists if it had left them
+            if let Some(gms) = &mut self.gms {
+                gms.activated.retain(|&h| h != handle);
+                gms.activated.insert(0, handle);
+            }
         }
     }
 
@@ -371,17 +625,44 @@ impl InstanceList {
     pub fn remove_with(&mut self, f: impl Fn(&Instance) -> bool) {
         if self.chunks.remove_with(f) > 0 {
             self.draw_order.retain(|idx| self.chunks.get(*idx).is_some());
+            self.gms_forget_removed();
             self.refresh_maps();
         }
     }
 
     pub fn remove_as_vec(&mut self, f: impl Fn(&Instance) -> bool) -> Vec<Instance> {
+        if let Some(gms) = &self.gms {
+            // gm8player: in GameMaker: Studio, in the order they'd be put back in to keep it: from the back of
+            // `draw_order`, then the ones out of it
+            let all = self.draw_order.iter().rev().chain(gms.detached.iter());
+            let taken: Vec<usize> = all.copied().filter(|&h| f(self.get(h))).collect();
+            let instances = taken.iter().filter_map(|&h| self.chunks.take(h)).collect();
+            if !taken.is_empty() {
+                self.draw_order.retain(|idx| self.chunks.get(*idx).is_some());
+                self.gms_forget_removed();
+            }
+            return instances
+        }
         let instances = self.chunks.remove_as_vec(f);
         if instances.len() > 0 {
             self.draw_order.retain(|idx| self.chunks.get(*idx).is_some());
             self.refresh_maps();
         }
         instances
+    }
+
+    /// gm8player: takes removed instances out of GameMaker: Studio's other lists, keeping their order
+    fn gms_forget_removed(&mut self) {
+        if let Some(gms) = &mut self.gms {
+            let chunks = &self.chunks;
+            let exists = |h: &usize| chunks.get(*h).is_some();
+            for list in self.object_id_map.values_mut().chain(self.object_id_map_inherit.values_mut()) {
+                list.retain(exists);
+            }
+            gms.activated.retain(exists);
+            gms.detached.retain(exists);
+            gms.depth_changed.borrow_mut().retain(exists);
+        }
     }
 }
 

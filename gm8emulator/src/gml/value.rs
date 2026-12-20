@@ -155,6 +155,18 @@ impl Value {
         }
     }
 
+    /// gm8player: the value as a whole number, for a function that needs one: rounded in GM8, but with the fraction cut
+    /// off in GameMaker: Studio, whose runner does that to a function's arguments (but rounds a number put in an
+    /// alarm). So there ds_list_find_value(list, 1.5) is the second value, and instance_find(object, -0.6) the first
+    /// instance (gmsref/reference.txt).
+    pub fn int_arg(&self) -> i32 {
+        match &self {
+            Self::Real(f) if crate::instance::gms_floats() => f.to_i32(),
+            Self::Real(f) => f.round().to_i32(),
+            Self::Str(_) => 0,
+        }
+    }
+
     /// Formats the value as a number or a string with quotes around it so you can see that it is.
     /// Used in generating error messages.
     fn log_fmt(&self) -> String {
@@ -362,6 +374,7 @@ impl Value {
 
     pub fn repr(&self) -> gml::String {
         match self {
+            Self::Real(r) if crate::instance::gms_floats() => gms_real_string(r.into_inner()).into(),
             Self::Real(r) if r.fract().into_inner() == 0.0 => format!("{:.0}", r).into(),
             Self::Real(r) => format!("{:.2}", r).into(),
             Self::Str(string) => string.clone(),
@@ -548,6 +561,75 @@ impl Default for Value {
     fn default() -> Self {
         Self::Real(Real::from(0.0))
     }
+}
+
+/// gm8player: GameMaker: Studio's string() of a number. A whole number in the 64-bit integer range is written as that
+/// integer (so -0 is "0"); any other number with 2 decimals (see `gms_fixed`). All 312 numbers the real runner wrote
+/// in gmsref/reference.txt come out the same.
+pub fn gms_real_string(value: f64) -> String {
+    if value.fract() == 0.0 && value >= -9223372036854775808.0 && value < 9223372036854775808.0 {
+        (value as i64).to_string()
+    } else {
+        gms_fixed(value, 2)
+    }
+}
+
+/// gm8player: `value` with `decimals` decimals, as GameMaker: Studio's C library writes it: the number's first 17
+/// significant digits (then zeros), rounded half up at the last decimal, keeping the minus sign of a negative number
+/// that rounds to 0 ("-0.00").
+pub fn gms_fixed(value: f64, decimals: usize) -> String {
+    if !value.is_finite() {
+        return format!("{:.*}", decimals, value)
+    }
+    let mut digits: Vec<u8> = Vec::new();
+    let mut kept = 0; // the digits before the point, plus `decimals`
+    if value != 0.0 {
+        // 17 significant digits, as d.dddddddddddddddde<exponent>
+        let s = format!("{:.16e}", value.abs());
+        let (mantissa, exponent) = s.split_once('e').unwrap_or((&s, "0"));
+        digits = mantissa.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
+        kept = exponent.parse::<i64>().unwrap_or(0) + 1 + decimals as i64;
+    }
+    // the digits of value * 10^decimals, rounded half up
+    let mut whole: Vec<u8> = Vec::new();
+    if kept >= 0 {
+        let kept = kept as usize;
+        let up = digits.get(kept).map_or(false, |&d| d >= 5);
+        whole = digits.iter().copied().chain(std::iter::repeat(0)).take(kept).collect();
+        if up {
+            let mut i = whole.len();
+            loop {
+                if i == 0 {
+                    whole.insert(0, 1);
+                    break
+                }
+                i -= 1;
+                if whole[i] == 9 {
+                    whole[i] = 0;
+                } else {
+                    whole[i] += 1;
+                    break
+                }
+            }
+        }
+    }
+    while whole.len() < decimals + 1 {
+        whole.insert(0, 0);
+    }
+    while whole.len() > decimals + 1 && whole[0] == 0 {
+        whole.remove(0);
+    }
+    let mut out = String::with_capacity(whole.len() + 2);
+    if value < 0.0 {
+        out.push('-');
+    }
+    let point = whole.len() - decimals;
+    out.extend(whole[..point].iter().map(|&d| char::from(b'0' + d)));
+    if decimals > 0 {
+        out.push('.');
+        out.extend(whole[point..].iter().map(|&d| char::from(b'0' + d)));
+    }
+    out
 }
 
 impl From<Value> for dll::Value {

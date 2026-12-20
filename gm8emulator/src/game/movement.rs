@@ -29,7 +29,18 @@ impl Game {
             }
 
             let gravity = instance.gravity.get();
-            if gravity != Real::from(0.0) {
+            if gravity != Real::from(0.0) && crate::instance::gms_floats() {
+                // gm8player: GameMaker: Studio's direction is a 32-bit angle in radians (see instance.rs), so gravity
+                // straight down has a tiny sideways part: cos(270) is 1.19e-8. Its cosine and sine are 32-bit too,
+                // and only the new speeds are rounded. (gmsref/reference.txt)
+                let r = crate::instance::gms_radians(instance.gravity_direction.get());
+                let (cos, sin) = (crate::instance::cos32(r) as f64, crate::instance::sin32(r) as f64);
+                let gravity = gravity.into_inner();
+                instance.set_hvspeed(
+                    Real::from(instance.hspeed.get().into_inner() + cos * gravity),
+                    Real::from(instance.vspeed.get().into_inner() - sin * gravity),
+                );
+            } else if gravity != Real::from(0.0) {
                 // Apply gravity in gravity_direction to hspeed and vspeed
                 let gravity_direction = instance.gravity_direction.get().to_radians();
                 instance.set_hvspeed(

@@ -15,6 +15,8 @@ impl Game {
             Some(e) => e.clone(),
             None => return Ok(()),
         };
+        // gm8player: in GameMaker: Studio, instances that come during the event don't run it (see instancelist.rs)
+        let phase = self.room.instance_list.gms_begin_phase();
         let mut position = 0;
         while let Some(&object_id) = holders.borrow().get(position) {
             let mut iter = self.room.instance_list.iter_by_object(object_id);
@@ -23,17 +25,21 @@ impl Game {
             }
             position += 1;
         }
+        self.room.instance_list.gms_end_phase(phase);
         Ok(())
     }
 
     /// Runs an "Other" event on all instances, without thinking about the event holders first.
     pub fn run_other_event(&mut self, event_sub: u32) -> gml::Result<()> {
-        if self.gms.is_some() {
-            // gm8player: GameMaker: Studio runs these object by object too, as GM8 does its other events, instead of
-            // in drawing order. In Heavenly Host's hub, the persistent obj_world's room start must come before
-            // obj_start's (which creates the player) and obj_speed_manager's (which speeds the player up); in
-            // drawing order obj_world comes last, as persistent instances are put back after the room's own.
-            return self.run_object_event(gml::ev::OTHER, event_sub, None)
+        if self.room.instance_list.is_gms() {
+            // gm8player: GameMaker: Studio runs these from the back of its drawing order, for the instances there
+            // when they begin: lowest depth first, and oldest first among the same depth.
+            for instance in self.room.instance_list.draw_order_backwards() {
+                if self.room.instance_list.get(instance).is_active() {
+                    self.run_instance_event(gml::ev::OTHER, event_sub, instance, instance, None)?;
+                }
+            }
+            return Ok(())
         }
         let mut iter = self.room.instance_list.iter_by_drawing();
         while let Some(instance) = iter.next(&self.room.instance_list) {
@@ -450,6 +456,11 @@ impl Game {
             i.bbox_left.get() < x1 || i.bbox_top.get() < y1 || i.bbox_right.get() > x2 || i.bbox_bottom.get() > y2
         }
 
+        // gm8player: GameMaker: Studio looks at every instance's bounding box, which for one without a mask is the
+        // point where it is. It runs the outside room event only as an instance goes out, and the intersect boundary
+        // event in every step that part of the box is outside, even all of it. (gmsref/reference.txt)
+        let gms = self.gms.is_some();
+
         // Outside room events
         if let Some(holders) = self.event_holders.get(gml::ev::OTHER).and_then(|x| x.get(&0)) {
             let holders = holders.clone();
@@ -459,6 +470,16 @@ impl Game {
                 while let Some(handle) = iter.next(&self.room.instance_list) {
                     let instance = self.room.instance_list.get(handle);
                     let mask = self.get_instance_mask_sprite(handle);
+
+                    if gms {
+                        instance.update_bbox(mask);
+                        let outside = instance_outside_rect(instance, 0, 0, self.room.width, self.room.height);
+                        let was_outside = instance.gms_outside.replace(outside);
+                        if outside && !was_outside {
+                            self.run_instance_event(gml::ev::OTHER, 0, handle, handle, None)?;
+                        }
+                        continue
+                    }
 
                     let outside = if mask.is_some() {
                         instance.update_bbox(mask);
@@ -491,7 +512,10 @@ impl Game {
                     let instance = self.room.instance_list.get(handle);
                     let mask = self.get_instance_mask_sprite(handle);
 
-                    let intersect = if mask.is_some() {
+                    let intersect = if gms {
+                        instance.update_bbox(mask);
+                        instance_intersect_rect(instance, 0, 0, self.room.width, self.room.height)
+                    } else if mask.is_some() {
                         instance.update_bbox(mask);
                         instance_intersect_rect(instance, 0, 0, self.room.width, self.room.height)
                     } else {
@@ -606,6 +630,23 @@ impl Game {
         while let Some((object, target_list)) =
             self.event_holders[gml::ev::COLLISION].get_index(i).map(|(x, y)| (*x, y.clone()))
         {
+            if self.room.instance_list.is_gms() {
+                // gm8player: GameMaker: Studio goes through the target objects first, and for each, through every
+                // instance of this object (gmsref/reference.txt)
+                for target_obj in target_list.borrow().iter().copied() {
+                    let mut iter1 = self.room.instance_list.iter_by_object(object as i32);
+                    'gms_iter1: while let Some(instance) = iter1.next(&self.room.instance_list) {
+                        let mut iter2 = self.room.instance_list.iter_by_object(target_obj);
+                        while let Some(target) = iter2.next(&self.room.instance_list) {
+                            if !self.run_collision_pair(object as i32, instance, target_obj, target)? {
+                                continue 'gms_iter1
+                            }
+                        }
+                    }
+                }
+                i += 1;
+                continue
+            }
             // Iter every instance of this object
             let mut iter1 = self.room.instance_list.iter_by_object(object as i32);
             'iter1: while let Some(instance) = iter1.next(&self.room.instance_list) {
@@ -614,49 +655,8 @@ impl Game {
                     // And iter every instance of the target object
                     let mut iter2 = self.room.instance_list.iter_by_object(target_obj);
                     while let Some(target) = iter2.next(&self.room.instance_list) {
-                        // And finally, check if the two instances collide
-                        if self.check_collision(instance, target) {
-                            // If either instance is solid, move both back to their previous positions
-                            let inst1 = self.room.instance_list.get(instance);
-                            let inst2 = self.room.instance_list.get(target);
-                            if inst1.solid.get() || inst2.solid.get() {
-                                for inst in [inst1, inst2] {
-                                    inst.x.set(inst.xprevious.get());
-                                    inst.y.set(inst.yprevious.get());
-                                    inst.bbox_is_stale.set(true);
-                                    inst.path_position.set(inst.path_positionprevious.get());
-                                }
-                            }
-
-                            // Run both collision events
-                            self.run_instance_event(gml::ev::COLLISION, target_obj as u32, instance, target, None)?;
-                            self.run_instance_event(gml::ev::COLLISION, object as u32, target, instance, None)?;
-
-                            // If either instance is solid, apply both instances' hspeed and vspeed
-                            let inst1 = self.room.instance_list.get(instance);
-                            let inst2 = self.room.instance_list.get(target);
-                            if inst1.solid.get() || inst2.solid.get() {
-                                self.apply_speeds(instance);
-                                self.apply_speeds(target);
-
-                                // If they're still colliding, move them back again
-                                if inst1.is_active() && inst2.is_active() && self.check_collision(instance, target) {
-                                    inst1.x.set(inst1.xprevious.get());
-                                    inst1.y.set(inst1.yprevious.get());
-                                    inst1.bbox_is_stale.set(true);
-                                    inst1.path_position.set(inst1.path_positionprevious.get());
-                                    inst2.x.set(inst2.xprevious.get());
-                                    inst2.y.set(inst2.yprevious.get());
-                                    inst2.bbox_is_stale.set(true);
-                                    inst2.path_position.set(inst2.path_positionprevious.get());
-                                }
-                            }
-
-                            // If inst1 doesn't exist anymore, we don't want to use it for any further collisions,
-                            // so skip using it for anything else
-                            if !inst1.is_active() {
-                                continue 'iter1
-                            }
+                        if !self.run_collision_pair(object as i32, instance, target_obj, target)? {
+                            continue 'iter1
                         }
                     }
                 }
@@ -665,5 +665,55 @@ impl Game {
         }
 
         Ok(())
+    }
+
+    /// Runs the collision events of two instances if they collide. Returns false if the first doesn't exist anymore,
+    /// so it shouldn't be used for any further collisions.
+    fn run_collision_pair(&mut self, object: ID, instance: usize, target_obj: ID, target: usize) -> gml::Result<bool> {
+        // And finally, check if the two instances collide
+        if self.check_collision(instance, target) {
+            // If either instance is solid, move both back to their previous positions
+            let inst1 = self.room.instance_list.get(instance);
+            let inst2 = self.room.instance_list.get(target);
+            if inst1.solid.get() || inst2.solid.get() {
+                for inst in [inst1, inst2] {
+                    inst.x.set(inst.xprevious.get());
+                    inst.y.set(inst.yprevious.get());
+                    inst.bbox_is_stale.set(true);
+                    inst.path_position.set(inst.path_positionprevious.get());
+                }
+            }
+
+            // Run both collision events
+            self.run_instance_event(gml::ev::COLLISION, target_obj as u32, instance, target, None)?;
+            self.run_instance_event(gml::ev::COLLISION, object as u32, target, instance, None)?;
+
+            // If either instance is solid, apply both instances' hspeed and vspeed
+            let inst1 = self.room.instance_list.get(instance);
+            let inst2 = self.room.instance_list.get(target);
+            if inst1.solid.get() || inst2.solid.get() {
+                self.apply_speeds(instance);
+                self.apply_speeds(target);
+
+                // If they're still colliding, move them back again
+                if inst1.is_active() && inst2.is_active() && self.check_collision(instance, target) {
+                    inst1.x.set(inst1.xprevious.get());
+                    inst1.y.set(inst1.yprevious.get());
+                    inst1.bbox_is_stale.set(true);
+                    inst1.path_position.set(inst1.path_positionprevious.get());
+                    inst2.x.set(inst2.xprevious.get());
+                    inst2.y.set(inst2.yprevious.get());
+                    inst2.bbox_is_stale.set(true);
+                    inst2.path_position.set(inst2.path_positionprevious.get());
+                }
+            }
+
+            // If inst1 doesn't exist anymore, we don't want to use it for any further collisions,
+            // so skip using it for anything else
+            if !inst1.is_active() {
+                return Ok(false)
+            }
+        }
+        Ok(true)
     }
 }

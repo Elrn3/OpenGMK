@@ -6,6 +6,14 @@
 //! and creation code at the game's bytecode, which vm.rs runs.
 
 pub mod audio;
+pub mod buffer;
+pub mod random;
+pub mod maths;
+pub mod strings;
+mod case_table;
+pub mod collision;
+pub mod ds;
+pub mod ini;
 pub mod formats;
 pub mod shaders;
 pub mod kernel;
@@ -162,6 +170,9 @@ pub fn attach(game: &mut Game, data: GmsData) -> Result<(), String> {
     }
     game.refresh_event_holders();
 
+    // Sprites whose masks are precise: the others collide with their bounding box (see game.rs)
+    let precise_sprites: Vec<bool> =
+        data.sprites.iter().map(|s| s.as_ref().map_or(false, |s| s.collision_kind == 1 && !s.masks.is_empty())).collect();
     let program = vm::Program::new(data);
     let (functions, variables) = program.unsupported();
     if !functions.is_empty() {
@@ -170,8 +181,19 @@ pub fn attach(game: &mut Game, data: GmsData) -> Result<(), String> {
     if !variables.is_empty() {
         eprintln!("[gms] built-in variables not supported yet: {}", variables.join(", "));
     }
+    // GameMaker: Studio's random numbers come from its own generator, whose seed is 0 when the game starts
+    game.rand = crate::gml::rand::Random::gms(0);
+    // and keeps instance values as 32-bit floats (see instance.rs)
+    crate::instance::GMS_FLOATS.store(true, std::sync::atomic::Ordering::Relaxed);
+    // and its keys work a little differently (see input.rs)
+    game.input.gms = true;
     let audio = audio::Audio::new(game.audio.output());
     game.gms = Some(Box::new(vm::Runner::new(program, audio)));
+    // and pairs its objects for collisions in its own way (see game.rs)
+    game.refresh_event_holders();
+    if let Some(runner) = game.gms.as_mut() {
+        runner.state.precise_sprites = precise_sprites;
+    }
     Ok(())
 }
 

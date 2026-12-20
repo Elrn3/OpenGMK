@@ -300,6 +300,7 @@ impl Audio {
     }
 
     pub fn stop_all(&mut self) {
+        log(|| format!("stop all ({} playing)", self.playing.len()));
         for (_, playing) in std::mem::take(&mut self.playing) {
             if let Some((voice, _)) = playing.voice {
                 self.output.stop(voice);

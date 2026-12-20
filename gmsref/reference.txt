@@ -1,0 +1,3612 @@
+// gm8player: the GameMaker: Studio 1.4 reference test. Built into a data.win by `gmsref`; run in the real runner and
+// in gm8player's, it writes reftest.txt (and reftest2.txt after its game_restart), which should match line for line.
+// Every group logs only while its frame count (t, counted from 0 in each room) is small, then moves on.
+
+// ---------------------------------------------------------------- helpers
+
+@script log
+// The second pass (after game_restart) goes to reftest2.txt. Each file starts empty: the restart marker file shows
+// that reftest.txt was already started, even if game_restart clears the globals.
+var f;
+if (variable_global_exists("log_held")) {
+    if (global.log_held) {
+        global.log_lines[global.log_count] = argument0;
+        global.log_count += 1;
+        return 0;
+    }
+}
+if (variable_global_exists("second_pass")) {
+    if (variable_global_exists("log2_started")) f = file_text_open_append("reftest2.txt");
+    else {
+        f = file_text_open_write("reftest2.txt");
+        global.log2_started = 1;
+    }
+} else {
+    if (variable_global_exists("log1_started") || file_exists("reftest_restart.txt")) f = file_text_open_append("reftest.txt");
+    else f = file_text_open_write("reftest.txt");
+    global.log1_started = 1;
+}
+file_text_write_string(f, argument0);
+file_text_writeln(f);
+file_text_close(f);
+
+@script log_hold
+// Keeps the log's lines in memory until log_flush. The key tests do, so the frames they press keys in write no files:
+// the real runner presses keys through Windows (keybd_event), and a key comes in the next frame only if Windows has
+// sent it on by then, which it may not have if the frame took long
+global.log_held = 1;
+global.log_count = 0;
+
+@script log_flush
+var i, n;
+global.log_held = 0;
+n = global.log_count;
+global.log_count = 0;
+for (i = 0; i < n; i += 1) log(global.log_lines[i]);
+
+@script now
+if (variable_global_exists("t")) return global.t;
+return -1;
+
+@script hex
+// A number's eight bytes, most significant first: its exact value
+var d, s, i, v;
+if (!variable_global_exists("hexbuf")) global.hexbuf = buffer_create(8, buffer_fixed, 1);
+buffer_seek(global.hexbuf, buffer_seek_start, 0);
+buffer_write(global.hexbuf, buffer_f64, argument0);
+d = "0123456789abcdef";
+s = "";
+for (i = 7; i >= 0; i -= 1) {
+    buffer_seek(global.hexbuf, buffer_seek_start, i);
+    v = buffer_read(global.hexbuf, buffer_u8);
+    s += string_char_at(d, (v div 16) + 1) + string_char_at(d, (v mod 16) + 1);
+}
+return s;
+
+@script val
+if (is_undefined(argument0)) return "undefined";
+if (is_string(argument0)) return "'" + argument0 + "'";
+return hex(argument0) + " " + string(argument0);
+
+@script m
+// One result of the current group's tests
+log(global.group + " " + argument0 + " = " + val(argument1));
+
+@script ev
+// An event happening: group, instance, event, frame
+log(argument0 + " " + object_get_name(object_index) + " " + string(id) + " " + argument1 + " t" + string(now()));
+
+@script truth
+if (argument0) return 1;
+return 0;
+
+@script nothing
+var a;
+a = 1;
+
+@script count_args
+return argument_count;
+
+@script fact
+if (argument0 <= 1) return 1;
+return argument0 * fact(argument0 - 1);
+
+@script second
+var t;
+t = argument0;
+return t[1];
+
+@script motion_line
+log(global.group + " " + object_get_name(object_index) + " " + argument0 + " t" + string(now()) + " x " + hex(x) + " y " + hex(y) + " hs " + hex(hspeed) + " vs " + hex(vspeed) + " sp " + hex(speed) + " dir " + hex(direction) + " xp " + hex(xprevious) + " yp " + hex(yprevious));
+
+@script grid
+// A row of collision_point results, 1 where the point hits
+var s, i;
+s = "";
+for (i = 0; i < argument3; i += 1) {
+    if (collision_point(argument0 + i * argument5, argument1, argument2, argument4, false)) s += "1";
+    else s += "0";
+}
+return s;
+
+@script bbox
+return string(bbox_left) + " " + string(bbox_right) + " " + string(bbox_top) + " " + string(bbox_bottom);
+
+@script list_text
+var s, i;
+s = "";
+for (i = 0; i < ds_list_size(argument0); i += 1) {
+    if (i > 0) s += ",";
+    s += string(ds_list_find_value(argument0, i));
+}
+return s;
+
+@script pos
+return hex(x) + " " + hex(y);
+
+@script flat
+// A value with its line breaks shown, so it stays on one log line
+if (!is_string(argument0)) return argument0;
+return string_replace_all(string_replace_all(argument0, chr(13), "<CR>"), chr(10), "<LF>");
+
+@script file_bytes
+// A file's bytes in hex, 32 to a line
+var b, size, i, s, v, d;
+d = "0123456789abcdef";
+b = buffer_load(argument0);
+size = buffer_get_size(b);
+m(argument0 + " size", size);
+s = "";
+for (i = 0; i < size; i += 1) {
+    v = buffer_peek(b, i, buffer_u8);
+    s += string_char_at(d, (v div 16) + 1) + string_char_at(d, (v mod 16) + 1);
+    if (i mod 32 == 31) {
+        log(global.group + " " + argument0 + " bytes " + s);
+        s = "";
+    }
+}
+if (s != "") log(global.group + " " + argument0 + " bytes " + s);
+buffer_delete(b);
+
+// ---------------------------------------------------------------- sprites and sounds
+
+@sprite s_block 16 16 0 0
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+
+@sprite s_spike 16 16 0 0 precise
+.......##.......
+.......##.......
+......####......
+......####......
+.....######.....
+.....######.....
+....########....
+....########....
+...##########...
+...##########...
+..############..
+..############..
+.##############.
+.##############.
+################
+################
+
+@sprite s_player 11 21 5 10
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+###########
+
+@sprite s_odd 5 5 2 2 precise
+#...#
+.#.#.
+..#..
+.#.#.
+#...#
+---
+.....
+.###.
+.#.#.
+.###.
+.....
+
+@sprite s_anim 4 4 0 0
+####
+####
+####
+####
+---
+####
+####
+####
+####
+---
+####
+####
+####
+####
+
+@sprite s_frames 8 1 0 0
+##......
+---
+...##...
+---
+......##
+
+@sound snd_silence 2
+
+// ---------------------------------------------------------------- objects
+// Each instance counts its own frames in n: 0 in the first frame's step events, then 1 after its first End Step.
+// What a group does happens at a given n, so it doesn't depend on how often the room is drawn. The t in the log
+// lines counts Draw End events instead (see o_clock).
+
+@object o_clock persistent depth=-1000000
+@event create
+global.t = 0;
+@event draw_end
+global.t += 1;
+@event room_end
+global.t = 0;
+@event game_end
+log("game end (clock)");
+
+@object o_main
+@event create
+n = 0;
+ev("start", "create");
+@event game_start
+if (file_exists("reftest_restart.txt")) {
+    var f, kept_list;
+    f = file_text_open_read("reftest_restart.txt");
+    kept_list = real(file_text_read_string(f));
+    file_text_close(f);
+    global.second_pass = 1;
+    global.group = "restart";
+    ev("restart", "game_start (after restart)");
+    m("globals kept", variable_global_exists("kept"));
+    if (variable_global_exists("kept")) m("global.kept", global.kept);
+    m("sound playing", audio_is_playing(snd_silence));
+    m("persistent instances", instance_number(o_keep));
+    m("clocks", instance_number(o_clock));
+    m("old list exists", ds_exists(kept_list, ds_type_list));
+    m("new list", ds_list_create());
+    m("seed", random_get_seed());
+    m("random", random(1));
+    m("room", room_get_name(room));
+    log("END");
+    file_delete("reftest_restart.txt");
+    game_end();
+    exit;
+}
+ev("start", "game_start");
+global.group = "start";
+m("seed at start", random_get_seed());
+m("random 1", random(1));
+m("random 2", random(1));
+m("random 3", random(1));
+m("irandom", irandom(99));
+m("room", room_get_name(room));
+m("room speed", room_speed);
+m("instances", instance_count);
+@event room_start
+ev("start", "room_start");
+@event step_begin
+if (n <= 1) ev("start", "step_begin");
+@event step
+if (n <= 1) ev("start", "step");
+@event step_end
+if (n <= 1) ev("start", "step_end");
+if (n == 2) room_goto_next();
+n += 1;
+@event draw
+if (n <= 2) ev("start", "draw");
+
+@object o_s1
+@event create
+n = 0;
+ev("start", "create");
+@event game_start
+ev("start", "game_start");
+@event room_start
+ev("start", "room_start");
+@event step
+if (n <= 1) ev("start", "step");
+@event step_end
+n += 1;
+@event draw
+if (n <= 2) ev("start", "draw");
+
+@object o_s2 depth=-5 parent=o_s1
+
+// A controller for most rooms: moves on after three frames
+@object o_next depth=5000
+@event create
+n = 0;
+@event step_end
+if (n == 2) room_goto_next();
+n += 1;
+
+// order: which instance runs first, and does depth matter
+@object o_oa
+@event create
+n = 0;
+ev("order", "create");
+alarm[0] = 1;
+alarm[1] = 2;
+@event step_begin
+if (n <= 1) ev("order", "step_begin");
+@event alarm0
+ev("order", "alarm0");
+@event alarm1
+ev("order", "alarm1");
+@event step
+if (n <= 1) ev("order", "step");
+if (id == global.order_mover && n == 0) {
+    depth = 20;
+    ev("order", "depth now 20");
+}
+@event step_end
+if (n <= 1) ev("order", "step_end");
+n += 1;
+@event draw
+if (n <= 2) ev("order", "draw");
+
+@object o_ob depth=10 parent=o_oa
+@object o_oc depth=-10 parent=o_oa
+
+// create: instances made during each event
+@object o_child_base
+@event create
+n = 0;
+ev("create", "create");
+alarm[0] = 1;
+@event step_begin
+if (n <= 1) ev("create", "step_begin");
+@event alarm0
+ev("create", "alarm0");
+@event step
+if (n <= 1) ev("create", "step");
+@event step_end
+if (n <= 1) ev("create", "step_end");
+n += 1;
+@event draw
+if (n <= 2) ev("create", "draw");
+@event destroy
+ev("create", "destroy");
+
+@object o_c_create parent=o_child_base
+@object o_c_begin parent=o_child_base
+@object o_c_step_low depth=100 parent=o_child_base
+@object o_c_step_high depth=-100 parent=o_child_base
+@object o_c_end parent=o_child_base
+@object o_c_draw parent=o_child_base
+@object o_c_replace parent=o_child_base
+
+@object o_spawner
+@event create
+n = 0;
+drawn = 0;
+ev("create", "create");
+m("made in create", instance_create(0, 0, o_c_create));
+@event step_begin
+if (n <= 1) ev("create", "step_begin");
+if (n == 0) m("made in step_begin", instance_create(0, 0, o_c_begin));
+@event step
+if (n <= 1) ev("create", "step");
+if (n == 0) {
+    m("made in step (low)", instance_create(0, 0, o_c_step_low));
+    m("made in step (high)", instance_create(0, 0, o_c_step_high));
+}
+@event step_end
+if (n <= 1) ev("create", "step_end");
+if (n == 0) m("made in step_end", instance_create(0, 0, o_c_end));
+n += 1;
+@event draw
+if (n <= 2) ev("create", "draw");
+if (drawn == 0) m("made in its first draw", instance_create(0, 0, o_c_draw));
+drawn = 1;
+
+@object o_watch
+@event create
+n = 0;
+@event step_begin
+if (n <= 1) ev("create", "step_begin");
+@event step
+if (n <= 1) ev("create", "step");
+@event step_end
+if (n <= 1) ev("create", "step_end");
+n += 1;
+
+// Like Crimson Needle 3's menu: makes the player in its step, then destroys itself
+@object o_replacer
+@event create
+n = 0;
+@event step
+if (n <= 1) ev("create", "step");
+if (n == 0) {
+    m("made by replacer", instance_create(0, 0, o_c_replace));
+    instance_destroy();
+    ev("create", "after instance_destroy");
+}
+@event step_end
+if (n <= 1) ev("create", "step_end");
+n += 1;
+@event destroy
+ev("create", "destroy");
+
+// destroy: instances destroyed by others during the step
+@object o_d
+@event create
+n = 0;
+@event step_begin
+if (n <= 1) ev("destroy", "step_begin");
+@event step
+if (n <= 1) ev("destroy", "step");
+if (n == 0) {
+    if (id == global.d1) {
+        with (global.d3) instance_destroy();
+        m("d1 destroyed d3: exists", instance_exists(global.d3));
+        m("d1 destroyed d3: number", instance_number(o_d));
+    }
+    if (id == global.d2) {
+        instance_destroy();
+        ev("destroy", "after own instance_destroy");
+        m("d2 exists after destroying itself", instance_exists(id));
+    }
+    if (id == global.d4) {
+        with (global.d1) instance_destroy();
+        m("d4 destroyed d1: number", instance_number(o_d));
+    }
+}
+@event step_end
+if (n <= 1) ev("destroy", "step_end");
+n += 1;
+@event draw
+if (n <= 2) ev("destroy", "draw");
+@event destroy
+ev("destroy", "destroy");
+
+// with: the order of instances
+@object o_w
+@object o_wc parent=o_w
+
+@object o_with_ctl depth=5000
+@event create
+n = 0;
+global.group = "with";
+m("made", instance_create(0, 0, o_w));
+m("made", instance_create(0, 0, o_wc));
+m("made", instance_create(0, 0, o_w));
+@event step
+var s, i;
+if (n <= 1) {
+    s = "";
+    with (o_w) s += " " + string(id);
+    m("with o_w n" + string(n), s);
+    s = "";
+    with (o_wc) s += " " + string(id);
+    m("with o_wc n" + string(n), s);
+    s = "";
+    with (all) s += " " + object_get_name(object_index) + string(id);
+    m("with all n" + string(n), s);
+    s = "";
+    for (i = 0; i < instance_number(o_w); i += 1) s += " " + string(instance_find(o_w, i));
+    m("instance_find o_w n" + string(n), s);
+    m("number o_w", instance_number(o_w));
+    m("number all", instance_number(all));
+}
+if (n == 0) {
+    with (global.w1) depth = -50;
+    s = "";
+    with (o_w) {
+        with (o_wc) s += " " + string(other.id) + ">" + string(id);
+    }
+    m("nested with", s);
+}
+@event step_end
+if (n == 2) room_goto_next();
+n += 1;
+
+// values: what the built-in variables keep
+@object o_val sprite=s_anim
+@event create
+global.group = "values";
+x = 1 / 3; m("x", x);
+y = 0.1; m("y", y);
+x = 100000.3; m("x big", x);
+x = 0.1;
+repeat (10) x += 0.1;
+m("x after adding", x);
+hspeed = 1 / 3; m("hspeed", hspeed); m("speed", speed); m("direction", direction);
+vspeed = -0.7; m("vspeed", vspeed); m("speed", speed); m("direction", direction);
+speed = 2; direction = 30; m("hspeed from direction", hspeed); m("vspeed from direction", vspeed);
+direction = -30; m("direction -30", direction);
+direction = 400; m("direction 400", direction);
+speed = -2; m("negative speed", speed); m("its hspeed", hspeed); m("its direction", direction);
+speed = 0;
+friction = 1 / 3; m("friction", friction);
+gravity = 1 / 3; m("gravity", gravity);
+gravity_direction = 1 / 3; m("gravity_direction", gravity_direction);
+gravity = 0; friction = 0;
+image_alpha = 1 / 3; m("image_alpha", image_alpha);
+image_angle = 1 / 3; m("image_angle", image_angle);
+image_angle = 400; m("image_angle 400", image_angle);
+image_angle = -30; m("image_angle -30", image_angle);
+image_xscale = 1 / 3; m("image_xscale", image_xscale);
+image_yscale = -1 / 3; m("image_yscale", image_yscale);
+image_index = 1 / 3; m("image_index", image_index);
+image_index = 5; m("image_index 5", image_index);
+image_index = -1; m("image_index -1", image_index);
+image_speed = 1 / 3; m("image_speed", image_speed);
+image_blend = 1 / 3; m("image_blend", image_blend);
+depth = 1 / 3; m("depth", depth);
+alarm[0] = 2.7; m("alarm 2.7", alarm[0]);
+alarm[0] = -1;
+visible = 0.7; m("visible 0.7", visible);
+visible = 1;
+solid = 2; m("solid 2", solid);
+solid = 0;
+score = 1 / 3; m("score", score);
+health = 1 / 3; m("health", health);
+lives = 1 / 3; m("lives", lives);
+m("image_number", image_number);
+m("sprite_width", sprite_width);
+m("object_index", object_index);
+m("id", id);
+m("xstart", xstart);
+image_speed = 0;
+
+// motion: speeds, gravity and friction over a few frames
+@object o_m1
+@event create
+n = 0;
+global.group = "motion";
+x = 10; y = 10;
+hspeed = 1.3; vspeed = -0.7; gravity = 0.25; gravity_direction = 270; friction = 0.1;
+@event step_begin
+if (n <= 5) motion_line("step_begin");
+@event step
+if (n <= 5) motion_line("step");
+@event step_end
+if (n <= 5) motion_line("step_end");
+if (n == 6) room_goto_next();
+n += 1;
+
+@object o_m2 parent=o_m1
+@event create
+n = 0;
+x = 100; y = 100;
+speed = 3.7; direction = 200; friction = 0.5;
+@event step_end
+if (n <= 5) motion_line("step_end");
+n += 1;
+
+@object o_m3 parent=o_m1
+@event create
+n = 0;
+x = 50; y = 50;
+gravity = 0.4; gravity_direction = 45;
+@event step_end
+if (n <= 5) motion_line("step_end");
+n += 1;
+
+@object o_m4 parent=o_m1
+@event create
+n = 0;
+x = 200; y = 50;
+speed = -2; direction = 0; friction = 0.3;
+@event step_end
+if (n <= 5) motion_line("step_end");
+n += 1;
+
+// anim: image_index over time
+@object o_an1 sprite=s_anim
+@event create
+n = 0;
+image_speed = 0.4;
+@event step
+if (n <= 8) log("anim " + object_get_name(object_index) + " step n" + string(n) + " " + hex(image_index));
+@event draw
+if (n <= 9) log("anim " + object_get_name(object_index) + " draw n" + string(n) + " " + hex(image_index));
+@event animation_end
+log("anim " + object_get_name(object_index) + " animation_end n" + string(n) + " " + hex(image_index));
+@event step_end
+if (n <= 8) log("anim " + object_get_name(object_index) + " step_end n" + string(n) + " " + hex(image_index));
+if (n == 9) room_goto_next();
+n += 1;
+
+@object o_an2 sprite=s_anim parent=o_an1
+@event create
+n = 0;
+image_speed = 1 / 3;
+@object o_an3 sprite=s_anim parent=o_an1
+@event create
+n = 0;
+image_speed = 1.5;
+@object o_an4 sprite=s_anim parent=o_an1
+@event create
+n = 0;
+image_speed = -0.5;
+
+// collide: masks, bounding boxes and the collision functions
+@object o_block sprite=s_block
+@object o_spike sprite=s_spike
+@object o_odd sprite=s_odd
+@event create
+image_speed = 0;
+
+@object o_probe sprite=s_player
+@event create
+n = 0;
+@event step
+var i;
+if (n == 0) {
+    global.group = "collide";
+    with (o_block) m("bbox block", bbox());
+    with (o_spike) m("bbox spike " + string(id), bbox());
+    with (o_odd) m("bbox odd " + string(id), bbox());
+    for (i = 0; i < 5; i += 1) {
+        x = 10 + i * 0.25; y = 20 + i * 0.25;
+        m("probe bbox at " + string(x), bbox());
+    }
+    x = -10.5; y = -10.5; m("probe bbox at -10.5", bbox());
+    x = 10; y = 20;
+    image_xscale = -1; m("probe bbox xscale -1", bbox());
+    image_xscale = 1.5; m("probe bbox xscale 1.5", bbox());
+    image_xscale = 1; image_yscale = 0.5; m("probe bbox yscale 0.5", bbox());
+    image_yscale = 1; image_angle = 45; m("probe bbox angle 45", bbox());
+    image_angle = 90; m("probe bbox angle 90", bbox());
+    image_angle = 30; image_xscale = -1.25; m("probe bbox angle 30 xscale -1.25", bbox());
+    image_angle = 0; image_xscale = 1;
+    // The block's left edge is at 64; the probe reaches 5 pixels right of x
+    for (i = 0; i < 7; i += 1) m("block left edge at x " + string(58 + i * 0.25), place_meeting(58 + i * 0.25, 70, o_block));
+    for (i = 0; i < 7; i += 1) m("block top edge at y " + string(53 + i * 0.25), place_meeting(70, 53 + i * 0.25, o_block));
+    for (i = 0; i < 7; i += 1) m("block right edge at x " + string(84 + i * 0.25), place_meeting(84 + i * 0.25, 70, o_block));
+    for (i = 0; i < 8; i += 1) m("spike tip at y " + string(52.5 + i * 0.25), place_meeting(135.5, 52.5 + i * 0.25, o_spike));
+    for (i = 0; i < 8; i += 1) m("spike slope at x " + string(143 + i * 0.25), place_meeting(143 + i * 0.25, 61, o_spike));
+    image_xscale = -1;
+    for (i = 0; i < 6; i += 1) m("mirrored probe at block left edge x " + string(58 + i * 0.25), place_meeting(58 + i * 0.25, 70, o_block));
+    image_xscale = 1; image_angle = 45;
+    for (i = 0; i < 6; i += 1) m("rotated probe near block corner " + string(54 + i), place_meeting(54 + i, 50 + i, o_block));
+    image_angle = 0;
+    m("instance_place block", instance_place(70, 69, o_block));
+    m("position_meeting 64,64", position_meeting(64, 64, o_block));
+    m("position_meeting 63.5,64", position_meeting(63.5, 64, o_block));
+    m("position_meeting 63.4,64", position_meeting(63.4, 64, o_block));
+    m("position_meeting 79.5,64", position_meeting(79.5, 64, o_block));
+    m("position_meeting 79.6,64", position_meeting(79.6, 64, o_block));
+    m("instance_position 70,70", instance_position(70, 70, o_block));
+    for (i = 0; i < 6; i += 1) m("spike points row " + string(64 + i), grid(126, 64 + i, o_spike, 20, true, 1));
+    for (i = 0; i < 4; i += 1) m("spike half points row " + string(64.5 + i), grid(132, 64.5 + i, o_spike, 12, true, 0.5));
+    m("spike points imprecise", grid(126, 64, o_spike, 20, false, 1));
+    for (i = 0; i < 7; i += 1) m("odd points row " + string(61 + i), grid(189, 61 + i, o_odd, 7, true, 1));
+    for (i = 0; i < 7; i += 1) m("odd frame 1 points row " + string(61 + i), grid(253, 61 + i, o_odd, 7, true, 1));
+    for (i = 0; i < 14; i += 1) m("odd rotated points row " + string(121 + i), grid(184, 121 + i, o_odd, 16, true, 1));
+    for (i = 0; i < 14; i += 1) m("spike mirrored points row " + string(126 + i), grid(100, 126 + i, o_spike, 30, true, 1));
+    m("line precise", collision_line(100, 50, 160, 80, o_spike, true, false));
+    m("line imprecise", collision_line(100, 50, 160, 80, o_spike, false, false));
+    m("line past the tip precise", collision_line(120, 60, 150, 63, o_spike, true, false));
+    m("line past the tip imprecise", collision_line(120, 60, 150, 63, o_spike, false, false));
+    m("rectangle precise", collision_rectangle(129, 64, 131.5, 70, o_spike, true, false));
+    m("rectangle imprecise", collision_rectangle(129, 64, 131.5, 70, o_spike, false, false));
+    m("circle precise", collision_circle(136, 60, 4.5, o_spike, true, false));
+    m("circle imprecise", collision_circle(136, 60, 4.5, o_spike, false, false));
+    m("circle small precise", collision_circle(131, 66, 1.5, o_spike, true, false));
+    m("circle small imprecise", collision_circle(131, 66, 1.5, o_spike, false, false));
+}
+@event step_end
+if (n == 1) room_goto_next();
+n += 1;
+
+// hit: collision events, with a solid and a non-solid object
+@object o_wall sprite=s_block solid
+@object o_floor sprite=s_block
+
+@object o_hitter sprite=s_block
+@event create
+n = 0;
+hspeed = 3.3;
+@event step
+if (n <= 4) log("hit " + object_get_name(object_index) + " step n" + string(n) + " x " + hex(x) + " y " + hex(y));
+@event collision:o_wall
+log("hit " + object_get_name(object_index) + " collision wall n" + string(n) + " x " + hex(x) + " xp " + hex(xprevious) + " hs " + hex(hspeed));
+@event collision:o_floor
+log("hit " + object_get_name(object_index) + " collision floor n" + string(n) + " y " + hex(y) + " yp " + hex(yprevious) + " vs " + hex(vspeed));
+@event step_end
+if (n <= 4) log("hit " + object_get_name(object_index) + " step_end n" + string(n) + " x " + hex(x) + " y " + hex(y));
+if (n == 5) room_goto_next();
+n += 1;
+
+@object o_faller sprite=s_block parent=o_hitter
+@event create
+n = 0;
+vspeed = 2.6;
+gravity = 0.5;
+
+// rng
+@object o_rng_ctl
+@event create
+n = 0;
+global.group = "rng";
+var seeds, k, i, s, l;
+m("seed now", random_get_seed());
+seeds[0] = 0; seeds[1] = 1; seeds[2] = 2; seeds[3] = 3; seeds[4] = 42; seeds[5] = 12345;
+seeds[6] = 4294967295; seeds[7] = -1; seeds[8] = 0.7; seeds[9] = 2147483648;
+for (k = 0; k < 10; k += 1) {
+    random_set_seed(seeds[k]);
+    m("seed set " + string(seeds[k]), random_get_seed());
+    for (i = 0; i < 24; i += 1) m("seed " + string(seeds[k]) + " random " + string(i), random(1));
+}
+random_set_seed(1);
+s = ""; for (i = 0; i < 12; i += 1) s += " " + string(irandom(9));
+m("irandom 9", s); m("then random", random(1));
+s = ""; for (i = 0; i < 6; i += 1) s += " " + string(irandom(1000000));
+m("irandom 1000000", s); m("then random", random(1));
+for (i = 0; i < 4; i += 1) m("random_range 5 10", random_range(5, 10));
+m("then random", random(1));
+s = ""; for (i = 0; i < 8; i += 1) s += " " + string(irandom_range(3, 7));
+m("irandom_range 3 7", s); m("then random", random(1));
+s = ""; for (i = 0; i < 8; i += 1) s += " " + string(irandom_range(7, 3));
+m("irandom_range 7 3", s); m("then random", random(1));
+s = ""; for (i = 0; i < 8; i += 1) s += " " + string(choose(10, 20, 30));
+m("choose", s); m("then random", random(1));
+for (i = 0; i < 3; i += 1) m("random 100", random(100));
+m("then random", random(1));
+m("irandom 0", irandom(0)); m("then random", random(1));
+m("random 0", random(0)); m("then random", random(1));
+m("random -5", random(-5)); m("then random", random(1));
+random_set_seed(5);
+l = ds_list_create();
+for (i = 0; i < 10; i += 1) ds_list_add(l, i);
+ds_list_shuffle(l);
+m("shuffled", list_text(l));
+m("then random", random(1));
+ds_list_destroy(l);
+@event step_end
+if (n == 1) room_goto_next();
+n += 1;
+
+// math
+@object o_math_ctl
+@event create
+n = 0;
+global.group = "math";
+m("1/3", 1 / 3);
+m("2/3", 2 / 3);
+m("0.1+0.2", 0.1 + 0.2);
+m("0.005", 0.005); m("0.015", 0.015); m("0.025", 0.025); m("0.035", 0.035); m("0.045", 0.045);
+m("1.005", 1.005); m("2.675", 2.675); m("99.995", 99.995); m("-0.004", -0.004); m("-0.005", -0.005);
+m("0.0049999", 0.0049999); m("123456789", 123456789); m("1234567890123", 1234567890123);
+m("1e15", 1000000000000000); m("1e16", 10000000000000000); m("1e20", 100000000000000000000.0);
+m("1e-10", 0.0000000001); m("12345.678", 12345.678); m("255.255", 255.255); m("-1", -1); m("0", 0);
+m("-0", -0.0); m("1/7*1e6", 1 / 7 * 1000000);
+m("string_format 3.14159 5 2", string_format(3.14159, 5, 2));
+m("string_format 3.14159 0 0", string_format(3.14159, 0, 0));
+m("string_format -2.5 8 3", string_format(-2.5, 8, 3));
+m("string_format 1234.5 3 1", string_format(1234.5, 3, 1));
+m("string_format 0.000123 0 10", string_format(0.000123, 0, 10));
+m("string_format 2.5 0 0", string_format(2.5, 0, 0));
+m("string_format 3.5 0 0", string_format(3.5, 0, 0));
+m("real 12.5", real("12.5")); m("real '  7'", real("  7")); m("real -0.5", real("-0.5")); m("real 1e3", real("1e3"));
+m("round 0.5", round(0.5)); m("round 1.5", round(1.5)); m("round 2.5", round(2.5)); m("round -0.5", round(-0.5));
+m("round -1.5", round(-1.5)); m("round -2.5", round(-2.5)); m("round 0.49999999", round(0.49999999));
+m("round 2.5000001", round(2.5000001));
+m("floor -1.5", floor(-1.5)); m("ceil -1.5", ceil(-1.5)); m("frac -1.25", frac(-1.25)); m("frac 2.75", frac(2.75));
+m("floor -0.0000001", floor(-0.0000001)); m("ceil 2.0000001", ceil(2.0000001));
+m("7 mod 3", 7 mod 3); m("-7 mod 3", -7 mod 3); m("7 mod -3", 7 mod -3); m("7.5 mod 2", 7.5 mod 2);
+m("-7.5 mod 2", -7.5 mod 2); m("0.3 mod 0.1", 0.3 mod 0.1);
+m("7 div 2", 7 div 2); m("-7 div 2", -7 div 2); m("7.5 div 2", 7.5 div 2); m("-7.5 div 2", -7.5 div 2);
+m("7 div 2.5", 7 div 2.5); m("10000000000 div 3", 10000000000 div 3);
+m("5.7 & 3", 5.7 & 3); m("-1 & 255", -1 & 255); m("6 | 9.9", 6 | 9.9); m("5 ^ 3", 5 ^ 3);
+m("1 << 31", 1 << 31); m("1 << 32", 1 << 32); m("1 << 40", 1 << 40); m("-8 >> 1", -8 >> 1);
+m("255 >> 4.5", 255 >> 4.5); m("-1.5 & 7", -1.5 & 7); m("4294967296 & 1", 4294967296 & 1);
+m("4294967295 | 0", 4294967295 | 0); m("2.5 << 1", 2.5 << 1);
+m("0.1+0.2 == 0.3", 0.1 + 0.2 == 0.3);
+m("1 == 1.000001", 1 == 1.000001); m("1 == 1.00001", 1 == 1.00001); m("1 == 1.0000101", 1 == 1.0000101);
+m("1 == 1.00002", 1 == 1.00002); m("1 != 1.000001", 1 != 1.000001);
+m("1 < 1.000001", 1 < 1.000001); m("1 <= 0.999999", 1 <= 0.999999); m("1 > 0.999999", 1 > 0.999999);
+m("1 >= 1.000001", 1 >= 1.000001); m("1 < 1.00002", 1 < 1.00002); m("1000000 == 1000000.000001", 1000000 == 1000000.000001);
+m("truth 0.4", truth(0.4)); m("truth 0.5", truth(0.5)); m("truth 0.50001", truth(0.50001)); m("truth 0.6", truth(0.6));
+m("truth -1", truth(-1)); m("truth 1", truth(1)); m("truth 0", truth(0));
+m("!0.4", !0.4); m("!0.6", !0.6); m("0.6 && 0.6", 0.6 && 0.6); m("0.4 || 0.4", 0.4 || 0.4); m("0.6 ^^ 1", 0.6 ^^ 1);
+m("true+true", true + true); m("(1<2)+0.5", (1 < 2) + 0.5);
+m("sqrt 2", sqrt(2)); m("power 2 0.5", power(2, 0.5)); m("power 2 10", power(2, 10)); m("power -2 3", power(-2, 3));
+m("exp 1", exp(1)); m("ln 10", ln(10)); m("log2 1024", log2(1024)); m("log2 10", log2(10)); m("log10 1000", log10(1000));
+m("logn 3 81", logn(3, 81)); m("sin 1", sin(1)); m("cos 1", cos(1)); m("tan 1", tan(1));
+m("arcsin 0.5", arcsin(0.5)); m("arccos 0.5", arccos(0.5)); m("arctan 1", arctan(1)); m("arctan2 1 2", arctan2(1, 2));
+m("dsin 30", dsin(30)); m("dcos 60", dcos(60)); m("degtorad 180", degtorad(180)); m("radtodeg pi", radtodeg(pi));
+m("lengthdir_x 10 30", lengthdir_x(10, 30)); m("lengthdir_y 10 30", lengthdir_y(10, 30));
+m("lengthdir_x 1 90", lengthdir_x(1, 90)); m("lengthdir_y 1 180", lengthdir_y(1, 180));
+m("point_direction 0 0 3 4", point_direction(0, 0, 3, 4)); m("point_direction 0 0 -1 0", point_direction(0, 0, -1, 0));
+m("point_direction 0 0 0 0", point_direction(0, 0, 0, 0)); m("point_direction 0 0 1 -1", point_direction(0, 0, 1, -1));
+m("point_distance 0 0 3 4", point_distance(0, 0, 3, 4)); m("point_distance 0.5 0 3 4.25", point_distance(0.5, 0, 3, 4.25));
+m("sqr 1.1", sqr(1.1)); m("abs -0.5", abs(-0.5)); m("sign -0.0001", sign(-0.0001)); m("sign 0", sign(0));
+m("clamp 5 1 3", clamp(5, 1, 3)); m("lerp 1 3 0.25", lerp(1, 3, 0.25)); m("median 3 1 2 5", median(3, 1, 2, 5));
+m("median 3 1 2", median(3, 1, 2)); m("mean 1 2 4", mean(1, 2, 4)); m("min 3 1.5 2", min(3, 1.5, 2));
+m("max -1 -2", max(-1, -2)); m("dot_product 1 2 3 4", dot_product(1, 2, 3, 4)); m("pi", pi);
+@event step_end
+if (n == 1) room_goto_next();
+n += 1;
+
+// str: string functions
+@object o_str_ctl
+@event create
+n = 0;
+global.group = "str";
+m("length abc", string_length("abc")); m("length kanji", string_length("日本語"));
+m("char_at 0", string_char_at("abc", 0)); m("char_at 1", string_char_at("abc", 1)); m("char_at 4", string_char_at("abc", 4));
+m("char_at -1", string_char_at("abc", -1)); m("char_at kanji 2", string_char_at("日本語", 2));
+m("copy 0 3", string_copy("abcdef", 0, 3)); m("copy -2 3", string_copy("abcdef", -2, 3)); m("copy 5 10", string_copy("abcdef", 5, 10));
+m("copy 2 -1", string_copy("abcdef", 2, -1)); m("copy 2 0", string_copy("abcdef", 2, 0));
+m("pos cd", string_pos("cd", "abcdcd")); m("pos empty", string_pos("", "abc")); m("pos missing", string_pos("x", "abc"));
+m("delete 0 2", string_delete("abcdef", 0, 2)); m("delete 3 100", string_delete("abcdef", 3, 100)); m("delete 2 0", string_delete("abcdef", 2, 0));
+m("insert 0", string_insert("X", "abc", 0)); m("insert 10", string_insert("X", "abc", 10)); m("insert 2", string_insert("X", "abc", 2));
+m("replace", string_replace("aaa", "a", "b")); m("replace_all", string_replace_all("aaaa", "aa", "b")); m("replace_all overlap", string_replace_all("aaa", "aa", "b"));
+m("count", string_count("aa", "aaaa")); m("upper", string_upper("aBc日")); m("lower", string_lower("AbC日"));
+m("repeat 3", string_repeat("ab", 3)); m("repeat 0", string_repeat("ab", 0));
+m("letters", string_letters("a1b2_c")); m("digits", string_digits("a1.5b-2")); m("lettersdigits", string_lettersdigits("a1.5b-2_c"));
+m("chr 65", chr(65)); m("chr 12354", chr(12354)); m("ord A", ord("A")); m("ord kanji", ord("日")); m("ord ab", ord("ab"));
+m("byte_at kanji 1", string_byte_at("日", 1)); m("byte_at kanji 2", string_byte_at("日", 2)); m("byte_length", string_byte_length("日本"));
+m("ansi_char 65", ansi_char(65));
+m("a < b", "a" < "b"); m("B < a", "B" < "a"); m("abc == abc", "abc" == "abc"); m("a == A", "a" == "A"); m("ab < abc", "ab" < "abc");
+m("string of string", string("x")); m("string true", string(true)); m("is_real 1", is_real(1)); m("is_string 1", is_string(1));
+m("concat", "a" + string(1.5) + "b");
+m("md5_string_unicode abc", md5_string_unicode("abc"));
+m("base64 kanji", base64_encode("日本語")); m("base64 decode", base64_decode("44GC44GE"));
+@event step_end
+if (n == 1) room_goto_next();
+n += 1;
+
+// ds: data structures
+@object o_ds_ctl
+@event create
+n = 0;
+global.group = "ds";
+var map, k, s, i, l, p, map2, decoded;
+map = ds_map_create();
+m("map id", map);
+ds_map_add(map, "a", 1); ds_map_add(map, "b", "two"); ds_map_add(map, "c", 3.5);
+for (i = 1; i <= 20; i += 1) ds_map_add(map, "key" + string(i), i);
+for (i = 1; i <= 10; i += 1) ds_map_add(map, i, "n" + string(i));
+ds_map_add(map, 0.5, "half"); ds_map_add(map, -1, "minus one"); ds_map_add(map, "1", "string one");
+m("size", ds_map_size(map));
+m("value 1", ds_map_find_value(map, 1)); m("value '1'", ds_map_find_value(map, "1"));
+s = "";
+k = ds_map_find_first(map);
+for (i = 0; i < ds_map_size(map); i += 1) {
+    s += " " + string(k);
+    k = ds_map_find_next(map, k);
+}
+m("order", s);
+ds_map_delete(map, "key5"); ds_map_delete(map, 3);
+s = "";
+k = ds_map_find_first(map);
+for (i = 0; i < ds_map_size(map); i += 1) {
+    s += " " + string(k);
+    k = ds_map_find_next(map, k);
+}
+m("order after delete", s);
+map2 = ds_map_create();
+ds_map_add(map2, "name", "x"); ds_map_add(map2, "score", 12.5); ds_map_add(map2, "lives", 3); ds_map_add(map2, "neg", -0.25);
+m("json", json_encode(map2));
+m("map write", ds_map_write(map2));
+decoded = json_decode('{ "b": "x", "a": 1, "c": true, "d": [1, 2.5], "e": { "f": 2 } }');
+s = "";
+k = ds_map_find_first(decoded);
+for (i = 0; i < ds_map_size(decoded); i += 1) {
+    s += " " + string(k);
+    k = ds_map_find_next(decoded, k);
+}
+m("decoded order", s);
+m("decoded a", ds_map_find_value(decoded, "a")); m("decoded b", ds_map_find_value(decoded, "b")); m("decoded c", ds_map_find_value(decoded, "c"));
+m("decoded d list", list_text(ds_map_find_value(decoded, "d")));
+l = ds_list_create();
+ds_list_add(l, 3); ds_list_add(l, "b"); ds_list_add(l, 1); ds_list_add(l, "a");
+ds_list_add(l, 2.5); ds_list_add(l, "10"); ds_list_add(l, 10); ds_list_add(l, -1);
+m("list write", ds_list_write(l));
+ds_list_sort(l, true); m("sorted ascending", list_text(l));
+ds_list_sort(l, false); m("sorted descending", list_text(l));
+m("find 1", ds_list_find_index(l, 1)); m("find '1'", ds_list_find_index(l, "1"));
+p = ds_priority_create();
+ds_priority_add(p, "a", 1); ds_priority_add(p, "b", 1); ds_priority_add(p, "c", 0); ds_priority_add(p, "d", 1); ds_priority_add(p, "e", 0);
+s = ""; for (i = 0; i < 5; i += 1) s += " " + ds_priority_delete_min(p);
+m("priority order", s);
+m("new list id", ds_list_create()); m("new map id", ds_map_create());
+@event step_end
+if (n == 1) room_goto_next();
+n += 1;
+
+// misc: arrays, scripts, inherited and performed events, other
+@object o_parent
+@event create
+ev("misc", "parent create");
+@event user0
+ev("misc", "parent user0");
+
+@object o_kid parent=o_parent
+@event create
+ev("misc", "kid create before inherited");
+event_inherited();
+ev("misc", "kid create after inherited");
+m("other in create", other.id);
+@event user1
+ev("misc", "kid user1");
+
+@object o_misc_ctl
+@event create
+n = 0;
+global.group = "misc";
+var a, b, c, k;
+a[0] = 1; b = a; b[0] = 2;
+m("array copy a", a[0]); m("array copy b", b[0]);
+c[5] = 1; m("array length", array_length_1d(c)); m("array gap", c[3]);
+m("script without return", nothing());
+m("argument_count", count_args(1, 2));
+m("recursion", fact(10));
+a[1] = 7; m("array passed to script", second(a));
+k = instance_create(0, 0, o_kid);
+m("made kid", k);
+with (k) {
+    event_perform(ev_other, ev_user0);
+    event_user(1);
+}
+with (k) m("other in with", other.id);
+m("script_execute", script_execute(fact, 5));
+@event step_end
+if (n == 1) room_goto_next();
+n += 1;
+
+// keys: simulated key presses
+@object o_keys_ctl
+// The test starts (k = 0) three frames into the room, and keeps its log lines until it ends (see log_hold)
+@event create
+n = 0;
+k = -3;
+global.group = "keys";
+log_hold();
+@event step_begin
+k = n - 3;
+if (k >= 0 && k <= 2) m("step_begin n" + string(k) + " check/pressed/released", string(keyboard_check(vk_space)) + string(keyboard_check_pressed(vk_space)) + string(keyboard_check_released(vk_space)));
+@event step
+if (k == 0) {
+    keyboard_key_press(vk_space);
+    m("after press", string(keyboard_check(vk_space)) + string(keyboard_check_pressed(vk_space)) + string(keyboard_check_released(vk_space)));
+}
+if (k == 1) {
+    keyboard_key_release(vk_space);
+    m("after release", string(keyboard_check(vk_space)) + string(keyboard_check_pressed(vk_space)) + string(keyboard_check_released(vk_space)));
+}
+if (k == 2) {
+    keyboard_key_press(vk_enter);
+    m("enter after press", string(keyboard_check(vk_enter)) + string(keyboard_check_pressed(vk_enter)));
+    keyboard_clear(vk_enter);
+    m("enter after keyboard_clear", string(keyboard_check(vk_enter)) + string(keyboard_check_pressed(vk_enter)));
+    keyboard_key_release(vk_enter);
+}
+if (k >= 0 && k <= 2) key_wait();
+@event step_end
+if (k >= 0 && k <= 2) m("step_end n" + string(k), string(keyboard_check(vk_space)) + string(keyboard_check_pressed(vk_space)) + string(keyboard_check_released(vk_space)));
+if (k == 4) {
+    m("lastchar after enter", ord(keyboard_lastchar));
+    log_flush();
+    room_goto_next();
+}
+n += 1;
+@event keypress:32
+ev("keys", "keypress space");
+@event keyrelease:32
+ev("keys", "keyrelease space");
+@event keyboard:32
+ev("keys", "keyboard space");
+
+// goto: what still runs after room_goto, and persistent instances
+@object o_keep persistent
+@event create
+n = 0;
+ev("goto", "create");
+@event room_end
+ev("goto", "room_end");
+@event room_start
+ev("goto", "room_start");
+@event step
+if (n <= 1) ev("goto", "step");
+@event step_end
+n += 1;
+
+@object o_ga
+@event create
+n = 0;
+ev("goto", "create");
+@event step
+if (n <= 1) ev("goto", "step");
+if (n == 0 && id == global.ga1) {
+    room_goto_next();
+    ev("goto", "after room_goto_next");
+}
+@event step_end
+if (n <= 1) ev("goto", "step_end");
+n += 1;
+@event draw
+if (n <= 2) ev("goto", "draw");
+@event room_end
+ev("goto", "room_end");
+@event destroy
+ev("goto", "destroy");
+
+@object o_gb
+@event create
+n = 0;
+ev("goto", "create");
+@event room_start
+ev("goto", "room_start");
+@event step
+if (n <= 1) ev("goto", "step");
+@event step_end
+n += 1;
+
+// restart
+@object o_restart_ctl
+@event create
+n = 0;
+global.group = "restart";
+global.kept = 5;
+global.kept_list = ds_list_create();
+m("list", global.kept_list);
+audio_play_sound(snd_silence, 1, true);
+m("sound playing", audio_is_playing(snd_silence));
+random_set_seed(777);
+@event step
+if (n == 1) {
+    var f;
+    f = file_text_open_write("reftest_restart.txt");
+    file_text_write_string(f, string(global.kept_list));
+    file_text_close(f);
+    ev("restart", "game_restart");
+    game_restart();
+    ev("restart", "after game_restart");
+}
+@event step_end
+n += 1;
+@event game_end
+ev("restart", "game_end");
+
+// move: place_free, move_contact_solid and the other movement functions, as I Wanna players use them
+@object o_solid sprite=s_block solid
+@object o_ghost sprite=s_block
+
+@object o_mover sprite=s_player
+@event create
+n = 0;
+@event step
+var i, x0, y0;
+if (n == 0) {
+    global.group = "move";
+    // Solid blocks at 160,160 and 176,160 and one that isn't solid at 224,160. The mover reaches 5 pixels left and
+    // right of x, and 10 up and down from y.
+    for (i = 0; i < 9; i += 1) m("place_free left of solid at x " + string(149 + i * 0.25), place_free(149 + i * 0.25, 168));
+    for (i = 0; i < 9; i += 1) m("place_free above solid at y " + string(148 + i * 0.25), place_free(170, 148 + i * 0.25));
+    m("place_free on ghost", place_free(230, 168));
+    m("place_empty on ghost", place_empty(230, 168));
+    m("place_empty on solid", place_empty(170, 168));
+    m("place_free between blocks", place_free(176, 168));
+    for (i = 0; i < 6; i += 1) {
+        y0 = 120 + i * 0.3;
+        x = 170; y = y0;
+        move_contact_solid(270, 100);
+        m("contact down from y " + string(y0), pos());
+    }
+    x = 170.5; y = 130.7; move_contact_solid(270, 5); m("contact down limited", pos());
+    x = 170.5; y = 130.7; move_contact_solid(270, 0); m("contact down 0", pos());
+    x = 170.5; y = 130.7; move_contact_solid(270, -1); m("contact down -1", pos());
+    x = 170; y = 300; move_contact_solid(270, -1); m("contact down nothing below", pos());
+    for (i = 0; i < 4; i += 1) {
+        x0 = 140 + i * 0.4;
+        x = x0; y = 168;
+        move_contact_solid(0, 100);
+        m("contact right from x " + string(x0), pos());
+    }
+    x = 200.3; y = 168; move_contact_solid(180, 100); m("contact left", pos());
+    x = 170.2; y = 190.6; move_contact_solid(90, 100); m("contact up", pos());
+    x = 140; y = 140; move_contact_solid(315, 100); m("contact at 315", pos());
+    x = 140.5; y = 135.25; move_contact_solid(300, 100); m("contact at 300", pos());
+    x = 170; y = 140; move_contact_solid(271.5, 100); m("contact at 271.5", pos());
+    x = 170; y = 165; move_contact_solid(270, 100); m("contact from inside", pos());
+    x = 230; y = 130.5; move_contact_all(270, 100); m("contact_all onto ghost", pos());
+    x = 230; y = 130.5; move_contact_solid(270, 40); m("contact_solid past ghost", pos());
+    x = 170; y = 160.5; move_outside_solid(90, 100); m("outside up", pos());
+    x = 170.75; y = 165; move_outside_solid(180, 100); m("outside left", pos());
+    x = 230; y = 165.5; move_outside_all(90, 100); m("outside_all up", pos());
+    x = 170; y = 165; move_outside_solid(90, 3); m("outside limited", pos());
+    x = 33.3; y = -7.6; move_snap(16, 16); m("snap", pos());
+    x = 40; y = 8; move_snap(16, 16); m("snap halfway", pos());
+    x = 56; y = 24; move_snap(16, 16); m("snap halfway 2", pos());
+    x = -8; y = -24; move_snap(16, 16); m("snap halfway negative", pos());
+    x = 10; y = 10; speed = 0;
+    motion_add(30, 2); m("motion_add 1", hex(hspeed) + " " + hex(vspeed) + " " + hex(speed) + " " + hex(direction));
+    motion_add(200, 1.5); m("motion_add 2", hex(hspeed) + " " + hex(vspeed) + " " + hex(speed) + " " + hex(direction));
+    motion_set(45, 3); m("motion_set", hex(hspeed) + " " + hex(vspeed));
+    move_towards_point(13, 14, 2.5); m("move_towards_point", hex(hspeed) + " " + hex(vspeed) + " " + hex(direction));
+    speed = 0;
+    x = 100; y = 168;
+    m("distance_to_object solid", distance_to_object(o_solid));
+    m("distance_to_object ghost", distance_to_object(o_ghost));
+    m("distance_to_point", distance_to_point(150.5, 150.25));
+    m("distance_to_point inside", distance_to_point(101, 168));
+    m("nearest solid", instance_nearest(100, 168, o_solid));
+    m("nearest solid 2", instance_nearest(300, 168, o_solid));
+    m("furthest solid", instance_furthest(100, 168, o_solid));
+}
+@event step_end
+if (n == 1) room_goto_next();
+n += 1;
+
+// bounce: move_bounce_solid against a wall and a floor
+@object o_bouncer sprite=s_block
+@event create
+n = 0;
+hspeed = 3.5;
+vspeed = 2.25;
+@event step
+if (n <= 9) {
+    move_bounce_solid(false);
+    log("bounce n" + string(n) + " " + pos() + " " + hex(hspeed) + " " + hex(vspeed));
+}
+@event step_end
+if (n <= 9) log("bounce step_end n" + string(n) + " " + pos());
+if (n == 10) room_goto_next();
+n += 1;
+
+// deact: instance_deactivate_object and friends
+@object o_da
+@event create
+n = 0;
+@event step
+if (n <= 1) ev("deact", "step");
+@event step_end
+n += 1;
+
+@object o_deact_ctl depth=5000
+@event create
+n = 0;
+global.group = "deact";
+@event step_begin
+var s;
+if (n == 0) {
+    instance_deactivate_object(global.da2);
+    m("exists after deactivate", instance_exists(global.da2));
+    m("number after deactivate", instance_number(o_da));
+    s = "";
+    with (o_da) s += " " + string(id);
+    m("with after deactivate", s);
+}
+if (n == 1) {
+    instance_activate_object(global.da2);
+    m("exists after activate", instance_exists(global.da2));
+    s = "";
+    with (o_da) s += " " + string(id);
+    m("with after activate", s);
+    instance_deactivate_all(true);
+    m("number after deactivate_all", instance_number(all));
+    instance_activate_all();
+    s = "";
+    with (all) s += " " + string(id);
+    m("with all after activate_all", s);
+}
+@event step_end
+if (n == 2) room_goto_next();
+n += 1;
+
+// ini: the files ini_close and file_text_write_real write
+@object o_ini_ctl
+@event create
+n = 0;
+global.group = "ini";
+var f;
+if (file_exists("reftest.ini")) file_delete("reftest.ini");
+ini_open("reftest.ini");
+m("read missing real", ini_read_real("Settings", "Missing", 7.5));
+m("read missing string", ini_read_string("Settings", "Missing", "dflt"));
+ini_write_real("Settings", "Volume", 0.5);
+ini_write_string("Settings", "Name", "abc");
+ini_write_real("Controls", "Jump", 16);
+ini_write_real("Settings", "Big", 123456789);
+ini_write_real("Settings", "Neg", -0.25);
+ini_write_real("Settings", "Third", 1 / 3);
+ini_write_string("Other", "Spaces", "  a b  ");
+ini_write_string("Other", "Number text", "12.5");
+m("read real written", ini_read_real("Settings", "Volume", 0));
+m("read string of real", ini_read_string("Settings", "Volume", ""));
+m("read real of string", ini_read_real("Settings", "Name", 3));
+m("read real of number text", ini_read_real("Other", "Number text", 3));
+m("read spaces", ini_read_string("Other", "Spaces", ""));
+m("section exists", ini_section_exists("Controls"));
+m("key exists", ini_key_exists("Controls", "Jump"));
+m("key missing", ini_key_exists("Controls", "Run"));
+m("ini_close", flat(ini_close()));
+file_bytes("reftest.ini");
+ini_open("reftest.ini");
+m("read back third", ini_read_real("Settings", "Third", 0));
+ini_write_real("Controls", "Run", 2);
+ini_write_real("Settings", "Volume", 0.75);
+ini_key_delete("Settings", "Neg");
+m("ini_close again", flat(ini_close()));
+file_bytes("reftest.ini");
+file_delete("reftest.ini");
+f = file_text_open_write("reftest_text.txt");
+file_text_write_real(f, 1 / 3);
+file_text_write_real(f, 16);
+file_text_write_real(f, -0.5);
+file_text_writeln(f);
+file_text_write_string(f, "abc");
+file_text_writeln(f);
+file_text_write_real(f, 123456789012);
+file_text_close(f);
+file_bytes("reftest_text.txt");
+f = file_text_open_read("reftest_text.txt");
+m("read real 1", file_text_read_real(f));
+m("read real 2", file_text_read_real(f));
+m("read real 3", file_text_read_real(f));
+file_text_readln(f);
+m("read string", flat(file_text_read_string(f)));
+m("eof", file_text_eof(f));
+file_text_readln(f);
+m("read real big", file_text_read_real(f));
+m("eof at end", file_text_eof(f));
+file_text_close(f);
+file_delete("reftest_text.txt");
+@event step_end
+if (n == 1) room_goto_next();
+n += 1;
+
+// rr: room_restart, with a persistent instance from the goto group still there
+@object o_rr
+@event create
+n = 0;
+ev("rr", "create");
+@event room_start
+ev("rr", "room_start");
+@event step_begin
+if (n <= 1) ev("rr", "step_begin");
+@event step
+if (n <= 1) ev("rr", "step");
+if (n == 1 && id == global.rr1) {
+    if (global.rr_visits == 1) {
+        room_restart();
+        ev("rr", "after room_restart");
+    } else room_goto_next();
+}
+@event step_end
+if (n <= 1) ev("rr", "step_end");
+n += 1;
+@event draw
+if (n <= 2) ev("rr", "draw");
+@event room_end
+ev("rr", "room_end");
+@event destroy
+ev("rr", "destroy");
+
+// ---------------------------------------------------------------- second round: what the first round left open
+
+// spawn: instances of later objects made during each event. Crimson Needle 3's menu (object 5) makes its player
+// (object 838, with its own step and a parent) in its step on the jump key's press, then destroys itself.
+@object o_menu
+@event create
+n = 0;
+global.group = "spawn";
+alarm[0] = 1;
+@event step_begin
+if (n <= 1) ev("spawn", "step_begin");
+if (n == 0) m("made in step_begin", instance_create(0, 0, o_hero_b));
+@event alarm0
+ev("spawn", "alarm0");
+m("made in alarm", instance_create(0, 0, o_hero_a));
+@event step
+if (n <= 1) ev("spawn", "step");
+if (n == 0) m("made in step", instance_create(0, 0, o_hero_s));
+@event step_end
+if (n <= 1) ev("spawn", "step_end");
+if (n == 0) m("made in step_end", instance_create(0, 0, o_hero_e));
+n += 1;
+@event draw
+if (n <= 2) ev("spawn", "draw");
+if (n == 1) m("made in draw", instance_create(0, 0, o_hero_d));
+
+@object o_menu_r
+@event create
+n = 0;
+@event step
+if (n <= 1) ev("spawn", "step");
+if (n == 0) {
+    m("made by replacing menu", instance_create(0, 0, o_hero_r));
+    instance_destroy();
+}
+@event step_end
+n += 1;
+@event destroy
+ev("spawn", "destroy");
+
+@object o_self
+@event create
+n = 0;
+@event step
+if (n <= 1) ev("spawn", "step");
+if (n == 0 && !variable_global_exists("self_made")) {
+    global.self_made = 1;
+    m("made own kind in step", instance_create(0, 0, o_self));
+}
+@event step_end
+if (n <= 1) ev("spawn", "step_end");
+n += 1;
+
+@object o_hero_par
+@event step
+if (n <= 1) ev("spawn", "parent step");
+
+@object o_hero_b
+@event create
+n = 0;
+ev("spawn", "create");
+@event step_begin
+if (n <= 1) ev("spawn", "step_begin");
+@event step
+if (n <= 1) ev("spawn", "step");
+@event step_end
+if (n <= 1) ev("spawn", "step_end");
+n += 1;
+@event draw
+if (n <= 2) ev("spawn", "draw");
+
+@object o_hero_a
+@event create
+n = 0;
+ev("spawn", "create");
+@event step_begin
+if (n <= 1) ev("spawn", "step_begin");
+@event step
+if (n <= 1) ev("spawn", "step");
+@event step_end
+if (n <= 1) ev("spawn", "step_end");
+n += 1;
+@event draw
+if (n <= 2) ev("spawn", "draw");
+
+@object o_hero_s parent=o_hero_par
+@event create
+n = 0;
+ev("spawn", "create");
+@event step_begin
+if (n <= 1) ev("spawn", "step_begin");
+@event step
+if (n <= 1) ev("spawn", "step");
+event_inherited();
+@event step_end
+if (n <= 1) ev("spawn", "step_end");
+n += 1;
+@event draw
+if (n <= 2) ev("spawn", "draw");
+
+@object o_hero_e
+@event create
+n = 0;
+ev("spawn", "create");
+@event step_begin
+if (n <= 1) ev("spawn", "step_begin");
+@event step
+if (n <= 1) ev("spawn", "step");
+@event step_end
+if (n <= 1) ev("spawn", "step_end");
+n += 1;
+@event draw
+if (n <= 2) ev("spawn", "draw");
+
+@object o_hero_d depth=-100
+@event create
+n = 0;
+ev("spawn", "create");
+@event step_begin
+if (n <= 1) ev("spawn", "step_begin");
+@event step
+if (n <= 1) ev("spawn", "step");
+@event step_end
+if (n <= 1) ev("spawn", "step_end");
+n += 1;
+@event draw
+if (n <= 2) ev("spawn", "draw");
+
+@object o_hero_r parent=o_hero_par
+@event create
+n = 0;
+ev("spawn", "create");
+@event step_begin
+if (n <= 1) ev("spawn", "step_begin");
+@event step
+if (n <= 1) ev("spawn", "step");
+event_inherited();
+@event step_end
+if (n <= 1) ev("spawn", "step_end");
+n += 1;
+@event draw
+if (n <= 2) ev("spawn", "draw");
+
+// anim2: where in the frame image_index moves on
+@object o_an5 sprite=s_anim
+@event create
+n = 0;
+image_speed = 1;
+alarm[0] = 1;
+@event step_begin
+if (n <= 4) log("anim2 o_an5 step_begin n" + string(n) + " " + hex(image_index));
+@event alarm0
+if (n <= 4) log("anim2 o_an5 alarm0 n" + string(n) + " " + hex(image_index));
+alarm[0] = 1;
+@event step
+if (n <= 4) log("anim2 o_an5 step n" + string(n) + " " + hex(image_index));
+@event step_end
+if (n <= 4) log("anim2 o_an5 step_end n" + string(n) + " " + hex(image_index));
+if (n == 5) room_goto_next();
+n += 1;
+@event draw
+if (n <= 5) log("anim2 o_an5 draw n" + string(n) + " " + hex(image_index));
+@event animation_end
+log("anim2 o_an5 animation_end n" + string(n) + " " + hex(image_index));
+
+@object o_an6
+@event create
+n = 0;
+image_speed = 1;
+@event step
+if (n <= 4) log("anim2 o_an6 step n" + string(n) + " " + hex(image_index) + " number " + string(image_number));
+@event step_end
+n += 1;
+@event animation_end
+log("anim2 o_an6 animation_end n" + string(n) + " " + hex(image_index));
+
+@object o_an7 sprite=s_anim
+@event create
+n = 0;
+image_speed = 0.5;
+image_index = 2.75;
+@event step
+if (n <= 4) log("anim2 o_an7 step n" + string(n) + " " + hex(image_index));
+@event step_end
+n += 1;
+@event animation_end
+log("anim2 o_an7 animation_end n" + string(n) + " " + hex(image_index));
+
+@object o_an8 sprite=s_anim
+@event create
+n = 0;
+image_speed = -1;
+image_index = 0.5;
+@event step
+if (n <= 4) log("anim2 o_an8 step n" + string(n) + " " + hex(image_index));
+@event step_end
+n += 1;
+@event animation_end
+log("anim2 o_an8 animation_end n" + string(n) + " " + hex(image_index));
+
+// speed2: values that tell apart the ways speed, direction, hspeed and vspeed could be worked out
+@script sp_line
+m(argument0, hex(hspeed) + " " + hex(vspeed) + " " + hex(speed) + " " + hex(direction));
+
+@object o_sp2
+@event create
+global.group = "speed2";
+speed = 0;
+hspeed = 2.017; vspeed = 8.344; sp_line("h 2.017 v 8.344");
+hspeed = -7.405; vspeed = 2.588; sp_line("h -7.405 v 2.588");
+hspeed = -2.06; vspeed = 2.68; sp_line("h -2.06 v 2.68");
+hspeed = 0.931; vspeed = -0.054; sp_line("h 0.931 v -0.054");
+hspeed = 8.825; vspeed = -0.432; sp_line("h 8.825 v -0.432");
+hspeed = 8.798; vspeed = -8.699; sp_line("h 8.798 v -8.699");
+hspeed = 0; vspeed = 0; sp_line("zero");
+hspeed = -3; vspeed = 0; sp_line("h -3");
+hspeed = 0; vspeed = -2; sp_line("v -2");
+speed = 0;
+direction = 90; speed = 1; sp_line("dir 90 speed 1");
+speed = 5; sp_line("dir 90 speed 5");
+direction = 180; speed = 3; sp_line("dir 180 speed 3");
+direction = 270; sp_line("dir 270 speed 3");
+direction = 45; speed = 1; sp_line("dir 45 speed 1");
+direction = 89.999; sp_line("dir 89.999 speed 1");
+direction = 89.9999; sp_line("dir 89.9999 speed 1");
+direction = 0.0001; sp_line("dir 0.0001 speed 1");
+direction = 33.3; speed = 1 / 3; sp_line("dir 33.3 speed 1/3");
+direction = -0.1; sp_line("dir -0.1");
+direction = 720.5; sp_line("dir 720.5");
+direction = 360; sp_line("dir 360");
+direction = -360; sp_line("dir -360");
+direction = 100000.7; sp_line("dir 100000.7");
+speed = -1.5; sp_line("speed -1.5");
+speed = 0; sp_line("speed 0");
+motion_set(33.3, 2.2); sp_line("motion_set 33.3 2.2");
+motion_add(100.1, 1.1); sp_line("motion_add 100.1 1.1");
+motion_add(213.3, 2.3); sp_line("motion_add 213.3 2.3");
+x = 10.3; y = 20.6;
+move_towards_point(100.3, 50.7, 2.5); sp_line("move_towards_point");
+speed = 0;
+m("lengthdir_x 1 89.999", lengthdir_x(1, 89.999));
+m("lengthdir_x 1 89.9999", lengthdir_x(1, 89.9999));
+m("lengthdir_x 1 89.99999", lengthdir_x(1, 89.99999));
+m("lengthdir_x 10 90", lengthdir_x(10, 90));
+m("lengthdir_y 10 90", lengthdir_y(10, 90));
+m("lengthdir_x 1 270", lengthdir_x(1, 270));
+m("lengthdir_y 1 360", lengthdir_y(1, 360));
+m("lengthdir_x 100 90", lengthdir_x(100, 90));
+m("lengthdir_x 3.3 100.1", lengthdir_x(3.3, 100.1));
+m("lengthdir_y 3.3 100.1", lengthdir_y(3.3, 100.1));
+m("lengthdir_x 1 0.0001", lengthdir_x(1, 0.0001));
+m("lengthdir_y 1 0.0001", lengthdir_y(1, 0.0001));
+m("lengthdir_y 1 0.001", lengthdir_y(1, 0.001));
+m("lengthdir_y 1 0.01", lengthdir_y(1, 0.01));
+m("lengthdir_x 0.5 60", lengthdir_x(0.5, 60));
+
+// Gravity in a straight direction, from rest: is hspeed exactly 0 after it?
+@object o_grav
+@event create
+n = 0;
+gravity = 0.5;
+@event step_end
+if (n <= 2) log("speed2 o_grav n" + string(n) + " " + hex(hspeed) + " " + hex(vspeed) + " " + hex(speed) + " " + hex(direction) + " " + hex(x) + " " + hex(y));
+n += 1;
+
+@object o_grav2
+@event create
+n = 0;
+gravity = 0.3;
+gravity_direction = 90;
+hspeed = 1;
+@event step_end
+if (n <= 2) log("speed2 o_grav2 n" + string(n) + " " + hex(hspeed) + " " + hex(vspeed) + " " + hex(speed) + " " + hex(direction) + " " + hex(x) + " " + hex(y));
+n += 1;
+
+@object o_grav3
+@event create
+n = 0;
+gravity = 0.25;
+gravity_direction = 180;
+vspeed = 1;
+friction = 0.05;
+@event step_end
+if (n <= 2) log("speed2 o_grav3 n" + string(n) + " " + hex(hspeed) + " " + hex(vspeed) + " " + hex(speed) + " " + hex(direction) + " " + hex(x) + " " + hex(y));
+n += 1;
+
+// math2: functions on inputs that float and double arithmetic round differently
+@object o_math2
+@event create
+global.group = "math2";
+m("sin 100.1", sin(100.1));
+m("cos 100.1", cos(100.1));
+m("tan 100.1", tan(100.1));
+m("sin 1e10", sin(10000000000));
+m("sin 0.1", sin(0.1));
+m("sqrt 2.1", sqrt(2.1));
+m("sqr 1.1", sqr(1.1));
+m("power 2.1 0.5", power(2.1, 0.5));
+m("power 2 10", power(2, 10));
+m("exp 1.1", exp(1.1));
+m("ln 10.1", ln(10.1));
+m("log10 1000.1", log10(1000.1));
+m("log2 10.1", log2(10.1));
+m("logn 3 10.1", logn(3, 10.1));
+m("arcsin 0.31", arcsin(0.31));
+m("arccos 0.31", arccos(0.31));
+m("arctan 0.31", arctan(0.31));
+m("arctan2 1.1 3.3", arctan2(1.1, 3.3));
+m("darcsin 0.31", darcsin(0.31));
+m("darccos 0.31", darccos(0.31));
+m("darctan 0.31", darctan(0.31));
+m("darctan2 1.1 3.3", darctan2(1.1, 3.3));
+m("dsin 100.1", dsin(100.1));
+m("dcos 100.1", dcos(100.1));
+m("dtan 100.1", dtan(100.1));
+m("dsin 90", dsin(90));
+m("dcos 90", dcos(90));
+m("dsin 180", dsin(180));
+m("degtorad 100.1", degtorad(100.1));
+m("radtodeg 1.1", radtodeg(1.1));
+m("point_direction 0.1 0.2 3.3 7.7", point_direction(0.1, 0.2, 3.3, 7.7));
+m("point_direction 0 0 1 0", point_direction(0, 0, 1, 0));
+m("point_direction 0 0 0 0", point_direction(0, 0, 0, 0));
+m("point_direction 0 0 -1 0", point_direction(0, 0, -1, 0));
+m("point_distance 0.1 0.2 3.3 7.7", point_distance(0.1, 0.2, 3.3, 7.7));
+m("point_distance 0 0 1 1", point_distance(0, 0, 1, 1));
+m("point_distance_3d", point_distance_3d(0.1, 0.2, 0.3, 3.3, 7.7, 9.9));
+m("dot_product 1.1 2.2 3.3 4.4", dot_product(1.1, 2.2, 3.3, 4.4));
+m("dot_product_normalised", dot_product_normalised(1.1, 2.2, 3.3, 4.4));
+m("abs -0.1", abs(-0.1));
+m("sign -0.1", sign(-0.1));
+m("round 0.5", round(0.5));
+m("round 1.5", round(1.5));
+m("round 2.5", round(2.5));
+m("round -0.5", round(-0.5));
+m("round -1.5", round(-1.5));
+m("round -2.5", round(-2.5));
+m("floor -0.5", floor(-0.5));
+m("ceil -0.5", ceil(-0.5));
+m("frac -1.3", frac(-1.3));
+m("frac 1.3", frac(1.3));
+m("clamp 5.5 0 3", clamp(5.5, 0, 3));
+m("lerp 0.1 0.9 0.3", lerp(0.1, 0.9, 0.3));
+m("mean 1 2 4", mean(1, 2, 4));
+m("median 3 1 2 5", median(3, 1, 2, 5));
+m("median 3 1 2", median(3, 1, 2));
+m("max", max(1, 2.5, -3));
+m("min", min(1, 2.5, -3));
+m("-8 & -1", -8 & -1);
+m("-8 | 1", -8 | 1);
+m("-8 ^ 1", -8 ^ 1);
+m("6 | 9.9", 6 | 9.9);
+m("4294967295 | 0", 4294967295 | 0);
+m("4294967296 | 1", 4294967296 | 1);
+m("-1 << 1", -1 << 1);
+m("1 << 40", 1 << 40);
+m("1 << 63", 1 << 63);
+m("1 << 64", 1 << 64);
+m("-1 >> 60", -1 >> 60);
+m("5.5 & 3.9", 5.5 & 3.9);
+m("2147483648 & 1", 2147483648 & 1);
+m("-2147483649 | 0", -2147483649 | 0);
+m("-5 mod 3", -5 mod 3);
+m("5 mod -3", 5 mod -3);
+m("-5.5 mod 2", -5.5 mod 2);
+m("5.5 div -2", 5.5 div -2);
+m("-7 div 2", -7 div 2);
+m("7.9 div 2.9", 7.9 div 2.9);
+m("0.1 + 0.2", 0.1 + 0.2);
+m("1 / 3 * 3", 1 / 3 * 3);
+
+// str2: how numbers are written, and text that isn't ASCII
+@object o_str2
+@event create
+global.group = "str2";
+m("string 0.1", string(0.1));
+m("string 1/3", string(1 / 3));
+m("string 2/3", string(2 / 3));
+m("string 100000.5", string(100000.5));
+m("string 0.005", string(0.005));
+m("string 0.015", string(0.015));
+m("string 1.005", string(1.005));
+m("string -0.004", string(-0.004));
+m("string -0.005", string(-0.005));
+m("string 123456789012", string(123456789012));
+m("string 1e15", string(1000000000000000));
+m("string 1e16", string(10000000000000000));
+m("string 1e-5", string(0.00001));
+m("string 12345.675", string(12345.675));
+m("string 0.125", string(0.125));
+m("string 0.375", string(0.375));
+m("string 2.675", string(2.675));
+m("string -2.675", string(-2.675));
+m("string 99.995", string(99.995));
+m("string 9.995", string(9.995));
+m("string 0.995", string(0.995));
+m("string -0.995", string(-0.995));
+m("string 2147483648", string(2147483648));
+m("string -2147483649", string(-2147483649));
+m("string 4294967296.5", string(4294967296.5));
+m("string 1e19", string(power(10, 19)));
+m("string -1e19", string(-power(10, 19)));
+m("string 9007199254740993", string(9007199254740993));
+m("string 0.1 + 0.2", string(0.1 + 0.2));
+m("string 1.15", string(1.15));
+m("string 1.25", string(1.25));
+m("string 1.35", string(1.35));
+m("string 1.45", string(1.45));
+m("string 4.35", string(4.35));
+m("format 1.005 1 2", string_format(1.005, 1, 2));
+m("format 2.675 0 2", string_format(2.675, 0, 2));
+m("format 0.125 0 2", string_format(0.125, 0, 2));
+m("format -0.5 0 0", string_format(-0.5, 0, 0));
+m("format 1.5 0 0", string_format(1.5, 0, 0));
+m("format 0.5 0 0", string_format(0.5, 0, 0));
+m("format 1234.5678 10 3", string_format(1234.5678, 10, 3));
+m("format 1e10 0 2", string_format(10000000000, 0, 2));
+m("format 3 0 5", string_format(3, 0, 5));
+m("format -3 5 0", string_format(-3, 5, 0));
+m("format 12.5 1 1", string_format(12.5, 1, 1));
+m("format 99.95 0 1", string_format(99.95, 0, 1));
+m("format 0.05 0 1", string_format(0.05, 0, 1));
+m("format 1.25 0 1", string_format(1.25, 0, 1));
+m("format 1.35 0 1", string_format(1.35, 0, 1));
+m("length", string_length("日本"));
+m("copy", string_copy("日本語", 2, 1));
+m("char_at 3", string_char_at("日本語", 3));
+m("byte_length", string_byte_length("日本"));
+m("upper", string_upper("abcé"));
+m("lower", string_lower("ÀBC"));
+m("ord empty", ord(""));
+m("chr 128", string_byte_length(chr(128)));
+m("chr 65", chr(65));
+m("pos kanji", string_pos("本", "日本"));
+m("insert", string_insert("x", "日本", 2));
+m("delete", string_delete("日本語", 2, 1));
+m("replace", string_replace("日本語", "本", "x"));
+m("lettersdigits", string_lettersdigits("a1日b"));
+m("digits", string_digits("a1日2"));
+m("letters", string_letters("a1日b"));
+m("repeat", string_repeat("ab", 3));
+m("real 1e3", real("1e3"));
+m("real -.5", real("-.5"));
+m("string_count overlap", string_count("aba", "ababa"));
+m("string_replace_all overlap", string_replace_all("aaaa", "aa", "b"));
+
+// ds2: the order ds_maps keep their keys in
+@script map_keys
+var k, s;
+s = "";
+k = ds_map_find_first(argument0);
+while (!is_undefined(k)) {
+    s += " " + string(k);
+    k = ds_map_find_next(argument0, k);
+}
+return s;
+
+@object o_ds2
+@event create
+var mp, i;
+global.group = "ds2";
+mp = ds_map_create();
+for (i = 0; i < 26; i += 1) {
+    ds_map_add(mp, chr(97 + i), i);
+    m("letters " + string(i + 1), map_keys(mp));
+}
+ds_map_destroy(mp);
+mp = ds_map_create();
+for (i = 25; i >= 0; i -= 1) ds_map_add(mp, chr(97 + i), i);
+m("letters reversed", map_keys(mp));
+ds_map_destroy(mp);
+mp = ds_map_create();
+for (i = 0; i <= 40; i += 1) ds_map_add(mp, i, i);
+m("numbers", map_keys(mp));
+ds_map_destroy(mp);
+mp = ds_map_create();
+for (i = 0; i < 50; i += 1) ds_map_add(mp, "k" + string(i), i);
+m("k0 to k49", map_keys(mp));
+ds_map_destroy(mp);
+mp = ds_map_create();
+ds_map_add(mp, "AA", 1); ds_map_add(mp, "BB", 1); ds_map_add(mp, "Aa", 1); ds_map_add(mp, "BBB", 1);
+ds_map_add(mp, "x", 1); ds_map_add(mp, "xy", 1); ds_map_add(mp, "xyz", 1); ds_map_add(mp, "xyzw", 1);
+ds_map_add(mp, "hello world", 1); ds_map_add(mp, "", 1); ds_map_add(mp, 0.5, 1); ds_map_add(mp, -1, 1);
+ds_map_add(mp, 1000000, 1); ds_map_add(mp, "1", 1); ds_map_add(mp, 1, 1);
+m("mixed", map_keys(mp));
+m("mixed size", ds_map_size(mp));
+ds_map_destroy(mp);
+
+// depth2: where an instance goes among those of its new depth
+@object o_dp
+@event create
+n = 0;
+@event step
+if (n <= 4) ev("depth2", "step");
+@event step_end
+n += 1;
+@event draw
+if (n <= 5) ev("depth2", "draw");
+@event room_end
+ev("depth2", "room_end");
+
+@script dp_log
+var s;
+s = "";
+with (o_dp) s += " " + string(id) + ":" + string(depth);
+m(argument0, s);
+s = "";
+with (all) s += " " + string(id);
+m(argument0 + " all", s);
+
+@object o_dp_ctl depth=5000
+@event create
+n = 0;
+global.group = "depth2";
+@event step_begin
+if (n == 0) with (global.dp2) depth = 0;
+if (n == 1) with (global.dp3) { depth = 10; depth = 0; }
+if (n == 2) with (global.dp4) depth = -10;
+if (n == 3) {
+    with (global.dp1) depth = 10;
+    m("made", instance_create(0, 0, o_dp));
+}
+if (n <= 4) dp_log("begin n" + string(n));
+@event step
+if (n <= 4) dp_log("step n" + string(n));
+@event step_end
+if (n == 4) room_goto_next();
+n += 1;
+
+// deact2: the order instances are in after being deactivated and activated again
+@object o_dq
+@event create
+n = 0;
+@event step_begin
+if (n <= 6) ev("deact2", "step_begin");
+@event step
+if (n <= 6) ev("deact2", "step");
+@event step_end
+n += 1;
+@event draw
+if (n <= 7) ev("deact2", "draw");
+
+@object o_dq2
+@event create
+n = 0;
+@event step_begin
+if (n <= 6) ev("deact2", "step_begin");
+@event step
+if (n <= 6) ev("deact2", "step");
+@event step_end
+n += 1;
+@event draw
+if (n <= 7) ev("deact2", "draw");
+
+@script dq_log
+var s, i;
+s = "";
+with (o_dq) s += " " + string(id);
+m(argument0 + " with o_dq", s);
+s = "";
+with (all) s += " " + string(id);
+m(argument0 + " with all", s);
+s = "";
+for (i = 0; i < instance_number(o_dq); i += 1) s += " " + string(instance_find(o_dq, i));
+m(argument0 + " find o_dq", s);
+
+@object o_dq_ctl depth=5000
+@event create
+n = 0;
+global.group = "deact2";
+@event step_begin
+if (n == 0) instance_deactivate_object(global.dq2);
+if (n == 1) instance_activate_object(global.dq2);
+if (n == 2) {
+    instance_deactivate_object(global.dq3);
+    instance_deactivate_object(global.dq1);
+}
+if (n == 3) {
+    instance_activate_object(global.dq1);
+    dq_log("after activating dq1");
+    instance_activate_object(global.dq3);
+}
+if (n == 4) {
+    instance_deactivate_object(o_dq);
+    dq_log("after deactivating o_dq");
+    instance_activate_object(o_dq);
+}
+if (n == 5) {
+    instance_deactivate_all(true);
+    dq_log("after deactivate_all");
+    instance_activate_all();
+}
+if (n <= 5) dq_log("begin n" + string(n));
+@event step
+if (n <= 5) dq_log("step n" + string(n));
+@event step_end
+if (n == 6) room_goto_next();
+n += 1;
+
+// bbox2: bounding boxes over scales, positions and angles
+@script bb_x
+var i;
+image_xscale = argument0;
+for (i = 0; i < 4; i += 1) {
+    x = 10 + i * 0.25;
+    m("x " + string(x) + " xscale " + string(argument0), string(bbox_left) + " " + string(bbox_right));
+}
+image_xscale = 1;
+
+@script bb_y
+var i;
+image_yscale = argument0;
+for (i = 0; i < 4; i += 1) {
+    y = 20 + i * 0.25;
+    m("y " + string(y) + " yscale " + string(argument0), string(bbox_top) + " " + string(bbox_bottom));
+}
+image_yscale = 1;
+
+@script bb_a
+image_angle = argument0;
+m("angle " + string(argument0), bbox());
+image_angle = 0;
+
+@object o_bb sprite=s_player
+@event create
+global.group = "bbox2";
+x = 10; y = 20;
+bb_x(0.5); bb_x(0.75); bb_x(1.25); bb_x(1.5); bb_x(2); bb_x(2.5); bb_x(3); bb_x(1.1); bb_x(-0.5); bb_x(-1.25); bb_x(-1.5); bb_x(-2); bb_x(-2.5);
+x = 10;
+bb_y(0.5); bb_y(0.75); bb_y(1.25); bb_y(1.5); bb_y(2); bb_y(2.5); bb_y(3); bb_y(1.1); bb_y(-0.5); bb_y(-1.25); bb_y(-1.5); bb_y(-2); bb_y(-2.5);
+y = 20;
+x = 10.5; y = 20.5;
+bb_a(0.5); bb_a(1); bb_a(10); bb_a(89.5); bb_a(90); bb_a(135); bb_a(180); bb_a(225); bb_a(270); bb_a(315); bb_a(359.5); bb_a(360);
+x = 10; y = 20;
+bb_a(180); bb_a(270);
+image_xscale = 1.5; bb_a(180); image_xscale = 1;
+sprite_index = s_spike;
+x = 128; y = 64;
+bb_x(1.5); bb_x(-1.5); bb_x(2.5); bb_x(0.75); bb_x(-0.75);
+sprite_index = s_odd;
+x = 192; y = 64;
+bb_x(1.5); bb_x(-1.5); bb_x(2.5);
+bb_a(30); bb_a(45);
+
+// edge2: where an instance's edges are when it isn't on whole pixels, swept across each side of the block at 64,64
+@script edge_sweep
+var bl, br, bt, bb, base, i, cx, cy;
+x = 100; y = 100;
+bl = bbox_left - 100; br = bbox_right - 100; bt = bbox_top - 100; bb = bbox_bottom - 100;
+cy = 72 - floor((bt + bb) / 2);
+cx = 72 - floor((bl + br) / 2);
+base = 63 - br;
+for (i = 0; i < 9; i += 1) {
+    x = base - 0.5 + i * 0.25; y = cy;
+    m(argument0 + " left x " + string(x), bbox() + " " + string(place_meeting(x, y, o_block)));
+}
+base = 80 - bl;
+for (i = 0; i < 9; i += 1) {
+    x = base - 1.5 + i * 0.25; y = cy;
+    m(argument0 + " right x " + string(x), bbox() + " " + string(place_meeting(x, y, o_block)));
+}
+base = 63 - bb;
+for (i = 0; i < 9; i += 1) {
+    x = cx; y = base - 0.5 + i * 0.25;
+    m(argument0 + " top y " + string(y), bbox() + " " + string(place_meeting(x, y, o_block)));
+}
+base = 80 - bt;
+for (i = 0; i < 9; i += 1) {
+    x = cx; y = base - 1.5 + i * 0.25;
+    m(argument0 + " bottom y " + string(y), bbox() + " " + string(place_meeting(x, y, o_block)));
+}
+
+@object o_edge sprite=s_player
+@event create
+n = 0;
+@event step
+var i, s;
+if (n == 0) {
+    global.group = "edge2";
+    edge_sweep("plain");
+    image_xscale = -1; edge_sweep("xscale -1");
+    image_xscale = 1.5; edge_sweep("xscale 1.5");
+    image_xscale = 0.5; edge_sweep("xscale 0.5");
+    image_xscale = -1.5; edge_sweep("xscale -1.5");
+    image_xscale = 2.5; edge_sweep("xscale 2.5");
+    image_xscale = 1;
+    image_yscale = -1; edge_sweep("yscale -1");
+    image_yscale = 1.5; edge_sweep("yscale 1.5");
+    image_yscale = 0.5; edge_sweep("yscale 0.5");
+    image_yscale = 1;
+    image_angle = 90; edge_sweep("angle 90");
+    image_angle = 180; edge_sweep("angle 180");
+    image_angle = 45; edge_sweep("angle 45");
+    image_angle = 0;
+    x = 0; y = 0;
+    m("points left", grid(63, 70, o_block, 13, false, 0.125));
+    m("points right", grid(79, 70, o_block, 13, false, 0.125));
+    s = "";
+    for (i = 0; i < 13; i += 1) s += string(collision_point(70, 63 + i * 0.125, o_block, false, false) >= 0);
+    m("points top", s);
+    s = "";
+    for (i = 0; i < 13; i += 1) s += string(collision_point(70, 79 + i * 0.125, o_block, false, false) >= 0);
+    m("points bottom", s);
+    m("points spike tip", grid(134.5, 64.5, o_spike, 25, true, 0.125));
+    s = "";
+    for (i = 0; i < 13; i += 1) s += string(collision_point(135.5, 63 + i * 0.125, o_spike, true, false) >= 0);
+    m("points spike tip down", s);
+    s = "";
+    for (i = 0; i < 13; i += 1) s += string(collision_rectangle(60, 70, 63 + i * 0.125, 72, o_block, false, false) >= 0);
+    m("rectangle reaching left", s);
+    s = "";
+    for (i = 0; i < 13; i += 1) s += string(collision_rectangle(79 + i * 0.125, 70, 85, 72, o_block, false, false) >= 0);
+    m("rectangle reaching right", s);
+    s = "";
+    for (i = 0; i < 13; i += 1) s += string(collision_rectangle(63 + i * 0.125, 70, 60, 72, o_block, false, false) >= 0);
+    m("rectangle reaching left, corners swapped", s);
+}
+@event step_end
+if (n == 1) room_goto_next();
+n += 1;
+
+
+// ---------------------------------------------------------------- third round
+
+// order3: the orders instances are in (with, with(all), instance_find, the step event and drawing) as they're made,
+// destroyed, deactivated and activated. Ids are logged counting from the first o_h's (o_h2's for the placed ones)
+@object o_h
+@event create
+n = 0;
+@event step
+global.h_steps += " " + string(id - global.h0);
+@event draw
+global.h_draws += " " + string(id - global.h0);
+
+@object o_h2
+@event create
+n = 0;
+
+@script h_log
+var s, a, f, i;
+s = "";
+with (o_h) s += " " + string(id - global.h0);
+a = "";
+with (all) {
+    if (object_index == o_h) a += " " + string(id - global.h0);
+}
+f = "";
+for (i = 0; i < instance_number(o_h); i += 1) f += " " + string(instance_find(o_h, i) - global.h0);
+log("order3 " + argument0 + " w" + s + " | a" + a + " | f" + f);
+
+@script h2_log
+var s, a, f, i;
+s = "";
+with (o_h2) s += " " + string(id - global.q0);
+a = "";
+with (all) {
+    if (object_index == o_h2) a += " " + string(id - global.q0);
+}
+f = "";
+for (i = 0; i < instance_number(o_h2); i += 1) f += " " + string(instance_find(o_h2, i) - global.q0);
+log("order3 placed " + argument0 + " w" + s + " | a" + a + " | f" + f);
+
+@object o_h_ctl depth=5000
+@event create
+n = 0;
+global.group = "order3";
+global.h_steps = "";
+global.h_draws = "";
+@event step_begin
+var i, k;
+global.h_steps = "";
+if (n == 0) {
+    h2_log("at start");
+    for (i = 0; i < 12; i += 1) {
+        k = instance_create(0, 0, o_h);
+        if (i == 0) global.h0 = k;
+        global.h[i] = k;
+        h_log("create " + string(i));
+    }
+}
+if (n == 1) h_log("n1");
+if (n == 2) {
+    with (global.h[4]) instance_destroy();
+    h_log("destroyed 4");
+    with (global.h[7]) instance_destroy();
+    h_log("destroyed 7");
+}
+if (n == 3) h_log("n3");
+if (n == 4) {
+    instance_deactivate_object(global.h[2]);
+    h_log("deactivated 2");
+    instance_deactivate_object(global.h[9]);
+    h_log("deactivated 9");
+}
+if (n == 5) {
+    h_log("n5");
+    instance_activate_object(global.h[9]);
+    h_log("activated 9");
+    instance_activate_object(global.h[2]);
+    h_log("activated 2");
+}
+if (n == 6) {
+    h_log("n6");
+    instance_deactivate_object(global.h[0]);
+    h_log("deactivated 0");
+    instance_activate_object(global.h[0]);
+    h_log("activated 0 again");
+}
+if (n == 7) {
+    h_log("n7");
+    instance_deactivate_object(global.h[11]);
+    h_log("deactivated 11");
+}
+if (n == 8) {
+    h_log("n8");
+    instance_activate_object(global.h[11]);
+    h_log("activated 11");
+    for (i = 12; i < 15; i += 1) {
+        global.h[i] = instance_create(0, 0, o_h);
+        h_log("create " + string(i));
+    }
+}
+if (n == 9) {
+    h_log("n9");
+    with (global.h[5]) instance_destroy();
+    h_log("destroyed 5");
+    with (global.h[6]) depth = -10;
+    h_log("depth of 6 now -10");
+}
+if (n == 10) {
+    h_log("n10");
+    with (o_h) instance_destroy();
+    h_log("destroyed all");
+    for (i = 15; i < 20; i += 1) {
+        global.h[i] = instance_create(0, 0, o_h);
+        h_log("create " + string(i));
+    }
+}
+if (n == 11) {
+    h_log("n11");
+    instance_deactivate_object(global.q0 + 1);
+    h2_log("deactivated 1");
+    instance_deactivate_object(global.q0 + 3);
+    h2_log("deactivated 3");
+}
+if (n == 12) {
+    h2_log("n12");
+    instance_activate_object(global.q0 + 3);
+    h2_log("activated 3");
+    instance_activate_object(global.q0 + 1);
+    h2_log("activated 1");
+}
+if (n == 13) h2_log("n13");
+@event step
+if (n <= 12) log("order3 step order n" + string(n) + global.h_steps);
+@event draw_end
+if (n <= 13) log("order3 draw order n" + string(n) + global.h_draws);
+global.h_draws = "";
+@event step_end
+if (n == 13) room_goto_next();
+n += 1;
+
+// coll3: the order collision events run in, both sides of a pair, children of a target, a solid instance, and what
+// moving an instance or leaving the room in a collision event does to the ones after it
+@script x_hit
+log("coll3 " + object_get_name(object_index) + " " + string(id - global.x0) + " hits " + object_get_name(other.object_index) + " " + string(other.id - global.x0) + " n" + string(global.coll3_n) + " x " + string(x) + " xp " + string(xprevious) + " other x " + string(other.x));
+
+@object o_x1 sprite=s_block
+@event collision:o_x3
+x_hit();
+@event collision:o_x4
+x_hit();
+
+@object o_x2 sprite=s_block
+@event collision:o_x1
+x_hit();
+if (global.coll3_n == 1 && other.id == global.x1a) {
+    other.x += 400;
+    log("coll3 moved " + string(other.id - global.x0) + " to " + string(other.x));
+}
+if (global.coll3_n == 2 && other.id == global.x1b) {
+    log("coll3 room_goto_next");
+    room_goto_next();
+}
+
+@object o_x3 sprite=s_block solid
+@event collision:o_x1
+x_hit();
+
+@object o_x4 sprite=s_block
+@object o_x5 sprite=s_block parent=o_x3
+
+@object o_x_ctl depth=5000
+@event create
+n = 0;
+global.group = "coll3";
+global.coll3_n = 0;
+@event step_begin
+global.coll3_n = n;
+log("coll3 frame n" + string(n) + " x1a " + string(global.x1a.x) + " x1b " + string(global.x1b.x));
+@event step_end
+log("coll3 step_end n" + string(n) + " x1a " + string(global.x1a.x) + " x1b " + string(global.x1b.x));
+if (n == 4) room_goto_next();
+n += 1;
+@event room_end
+log("coll3 room_end n" + string(n));
+
+// coll3b: Amber Glamour's room change. The player walks right, off the room, into a transition (an object between the
+// player's and the floor's) that wraps it to the left edge and changes rooms, in a frame where the player also lands
+// on the floor (a solid object). Where does the player arrive?
+@object o_y1 sprite=s_block persistent
+@event create
+gravity = 0.4;
+hspeed = 3;
+@event collision:o_y3
+if (!place_free(x, y + vspeed)) {
+    move_contact_solid(270, 16);
+    vspeed = 0;
+}
+@event step_end
+if (room == r_coll3b) log("coll3b player step_end x " + string(x) + " y " + string(y));
+
+@object o_y2 sprite=s_block
+@event collision:o_y1
+if (other.x > room_width) {
+    other.x -= room_width;
+    log("coll3b wrapped to " + string(other.x));
+    room_goto_next();
+}
+
+@object o_y3 sprite=s_block solid
+
+@object o_y_ctl depth=5000
+@event create
+n = 0;
+global.group = "coll3b";
+@event room_start
+if (room == r_coll3c) {
+    with (o_y1) log("coll3b arrived x " + string(x) + " y " + string(y) + " xp " + string(xprevious) + " in " + room_get_name(room));
+}
+@event step_end
+if (room == r_coll3c) {
+    with (o_y1) instance_destroy();
+    if (n == 1) room_goto_next();
+}
+if (room == r_coll3b && n == 40) {
+    log("coll3b no room change");
+    with (o_y1) instance_destroy();
+    room_goto_next();
+}
+n += 1;
+
+// str3: what string_upper and string_lower do to each letter that isn't ASCII (the real runner turned é into a space),
+// as code points, for the ones that change
+@script str3_codes
+var s, i;
+if (string_length(argument0) == 0) return "empty";
+s = "";
+for (i = 1; i <= string_length(argument0); i += 1) {
+    if (i > 1) s += "+";
+    s += string(ord(string_char_at(argument0, i)));
+}
+return s;
+
+@script str3_range
+var c, ch, su, sl, line_u, line_l, nu, nl;
+line_u = "";
+line_l = "";
+nu = 0;
+nl = 0;
+for (c = argument0; c < argument1; c += 1) {
+    ch = chr(c);
+    su = string_upper(ch);
+    if (su != ch) {
+        line_u += " " + string(c) + ":" + str3_codes(su);
+        nu += 1;
+        if (nu == 12) {
+            log(global.group + " upper" + line_u);
+            line_u = "";
+            nu = 0;
+        }
+    }
+    sl = string_lower(ch);
+    if (sl != ch) {
+        line_l += " " + string(c) + ":" + str3_codes(sl);
+        nl += 1;
+        if (nl == 12) {
+            log(global.group + " lower" + line_l);
+            line_l = "";
+            nl = 0;
+        }
+    }
+}
+if (nu > 0) log(global.group + " upper" + line_u);
+if (nl > 0) log(global.group + " lower" + line_l);
+log(global.group + " range " + string(argument0) + " to " + string(argument1) + " done");
+
+@object o_str3
+@event create
+n = 0;
+@event step
+if (n == 0) {
+    global.group = "str3";
+    str3_range(1, 1280);
+    str3_range(7680, 7936);
+    str3_range(8448, 8592);
+    str3_range(9398, 9450);
+    str3_range(65280, 65376);
+    m("upper aeb", str3_codes(string_upper("aéb")));
+    m("lower AEB", str3_codes(string_lower("AÉB")));
+    m("upper mixed", str3_codes(string_upper("xÀéÿ日y")));
+    m("lower mixed", str3_codes(string_lower("XàÉŸ日Y")));
+    m("upper sharp s", str3_codes(string_upper("ß")));
+    m("upper ligature", str3_codes(string_upper("ﬁ")));
+    m("upper chr 233", str3_codes(string_upper(chr(233))));
+    m("lower chr 201", str3_codes(string_lower(chr(201))));
+    m("upper emoji", str3_codes(string_upper("a😀b")));
+    m("letters accented", string_letters("aéb1"));
+    m("lettersdigits accented", string_lettersdigits("aéb1"));
+}
+@event step_end
+n += 1;
+
+// keys3: what simulated key presses and setting the variables do to keyboard_lastchar and keyboard_string. It starts
+// (k = 0) three frames into the room, after o_str3's long first frame, and keeps its lines until it ends (see log_hold)
+@object o_keys3_ctl
+@event create
+n = 0;
+k = -3;
+global.group = "keys3";
+log_hold();
+@event step_begin
+global.group = "keys3";
+k = n - 3;
+if (k >= 0 && k <= 3) {
+    m("begin n" + string(k) + " lastchar", keyboard_lastchar);
+    m("begin n" + string(k) + " string", keyboard_string);
+    m("begin n" + string(k) + " lastkey", keyboard_lastkey);
+    m("begin n" + string(k) + " key", keyboard_key);
+}
+@event step
+global.group = "keys3";
+if (k == 0) {
+    keyboard_string = "";
+    keyboard_lastchar = "";
+    keyboard_key_press(65);
+    m("after press A lastchar", keyboard_lastchar);
+    m("after press A string", keyboard_string);
+    m("after press A lastkey", keyboard_lastkey);
+    m("after press A key", keyboard_key);
+}
+if (k == 1) {
+    keyboard_key_release(65);
+    m("after release A lastkey", keyboard_lastkey);
+    m("after release A key", keyboard_key);
+    keyboard_string = "héllo";
+    m("string set", keyboard_string);
+    keyboard_lastchar = "xy";
+    m("lastchar set", keyboard_lastchar);
+    keyboard_lastkey = 66;
+    m("lastkey set", keyboard_lastkey);
+}
+if (k == 2) {
+    io_clear();
+    m("string after io_clear", keyboard_string);
+    m("lastchar after io_clear", keyboard_lastchar);
+    m("lastkey after io_clear", keyboard_lastkey);
+}
+if (k == 0 || k == 1) key_wait();
+@event step_end
+if (k == 4) {
+    log_flush();
+    room_goto_next();
+}
+n += 1;
+
+// ds3: data structure edge cases and the formats of the other structures' write functions
+@object o_ds3_ctl
+@event create
+n = 0;
+global.group = "ds3";
+var mp, l, l2, g, q, st, p, s, e;
+mp = ds_map_create();
+m("replace missing", ds_map_replace(mp, "missing", 1));
+m("exists after replace", ds_map_exists(mp, "missing"));
+m("size after replace", ds_map_size(mp));
+m("add existing", ds_map_add(mp, "missing", 2));
+m("value after add existing", ds_map_find_value(mp, "missing"));
+m("find missing", is_undefined(ds_map_find_value(mp, "nothing")));
+e = ds_map_create();
+m("json empty", json_encode(e));
+m("write empty map", ds_map_write(e));
+l = ds_list_create();
+m("write empty list", ds_list_write(l));
+ds_list_add(l, 1);
+ds_list_add(l, "two");
+l2 = ds_list_create();
+ds_list_add(l2, 3);
+ds_map_add_list(e, "list", l);
+ds_map_add(e, "n", 0.1);
+ds_map_add(e, "big", 123456789);
+ds_map_add(e, "neg", -2);
+m("json with list", json_encode(e));
+ds_list_add(l, l2);
+ds_list_mark_as_list(l, 2);
+m("json with nested list", json_encode(e));
+m("map write nested", ds_map_write(e));
+m("list write nested", ds_list_write(l));
+g = ds_grid_create(3, 2);
+ds_grid_set(g, 0, 0, 1);
+ds_grid_set(g, 1, 0, "b");
+ds_grid_set(g, 2, 1, 2.5);
+m("grid write", ds_grid_write(g));
+q = ds_queue_create();
+ds_queue_enqueue(q, 1);
+ds_queue_enqueue(q, "x");
+m("queue write", ds_queue_write(q));
+st = ds_stack_create();
+ds_stack_push(st, 1);
+ds_stack_push(st, "y");
+m("stack write", ds_stack_write(st));
+p = ds_priority_create();
+ds_priority_add(p, "a", 2);
+ds_priority_add(p, "b", 1);
+m("priority write", ds_priority_write(p));
+m("list read back size", ds_list_size(l));
+s = ds_list_create();
+ds_list_read(s, ds_list_write(l));
+m("list read nested", ds_list_size(s));
+@event step_end
+n += 1;
+
+// edge3: the outside room and intersect boundary events: when they fire, how often, at which exact edges, and where in
+// the frame they run (between the controller's step and end-step markers). The room is 64 x 48.
+@object o_e sprite=s_block
+@event create
+name = "?";
+@event outside
+log("edge3 n" + string(global.e3n) + " outside " + name + " " + pos() + " " + bbox());
+@event boundary
+log("edge3 n" + string(global.e3n) + " boundary " + name + " " + pos() + " " + bbox());
+@event step_end
+if (hspeed != 0 || vspeed != 0) log("edge3 n" + string(global.e3n) + " end " + name + " " + pos() + " " + bbox());
+
+@object o_e_ns
+@event create
+name = "?";
+@event outside
+log("edge3 n" + string(global.e3n) + " outside " + name + " " + pos() + " " + bbox());
+@event boundary
+log("edge3 n" + string(global.e3n) + " boundary " + name + " " + pos() + " " + bbox());
+
+@object o_e3_ctl
+@event create
+global.e3n = 0;
+log("edge3 ctl create");
+@event step_begin
+log("edge3 n" + string(global.e3n) + " begin");
+@event step
+log("edge3 n" + string(global.e3n) + " step");
+@event step_end
+log("edge3 n" + string(global.e3n) + " end ctl");
+global.e3n += 1;
+if (global.e3n == 10) room_goto_next();
+
+// ---------------------------------------------------------------- fourth round
+
+// str4: string_upper and string_lower for the rest of the characters below U+10000 (str3 did some of them), and how the
+// other string functions read a character of four bytes, which string_upper reads as one of three and then another
+@script str4_bytes
+// A string's bytes in hex, then how many characters string_length counts in it
+var s, i, v, d;
+d = "0123456789abcdef";
+s = "";
+for (i = 1; i <= string_byte_length(argument0); i += 1) {
+    v = string_byte_at(argument0, i);
+    if (v < 0) v += 256;
+    s += string_char_at(d, (v div 16) + 1) + string_char_at(d, (v mod 16) + 1);
+}
+return s + " (" + string(string_length(argument0)) + ")";
+
+@script str4_from_bytes
+// A string of the bytes given, through a buffer, so it can hold UTF-8 the code can't write
+var b, i, s;
+b = buffer_create(16, buffer_fixed, 1);
+for (i = 0; i < argument_count; i += 1) buffer_write(b, buffer_u8, argument[i]);
+buffer_write(b, buffer_u8, 0);
+buffer_seek(b, buffer_seek_start, 0);
+s = buffer_read(b, buffer_string);
+buffer_delete(b);
+return s;
+
+@object o_str4
+@event create
+n = 0;
+@event step
+global.group = "str4";
+if (n == 0) {
+    str3_range(1280, 7680);
+    str3_range(7936, 8448);
+    str3_range(8592, 9398);
+    str3_range(9450, 65280);
+    str3_range(65376, 65536);
+}
+if (n == 1) {
+    var e, cut;
+    e = "a😀b";
+    m("emoji bytes", str4_bytes(e));
+    m("emoji ord", ord("😀"));
+    m("emoji char 1", str4_bytes(string_char_at(e, 1)));
+    m("emoji char 2", str4_bytes(string_char_at(e, 2)));
+    m("emoji char 3", str4_bytes(string_char_at(e, 3)));
+    m("emoji char 4", str4_bytes(string_char_at(e, 4)));
+    m("emoji copy 2 2", str4_bytes(string_copy("a😀bc", 2, 2)));
+    m("emoji delete 2 1", str4_bytes(string_delete("a😀bc", 2, 1)));
+    m("emoji insert 3", str4_bytes(string_insert("Z", "a😀bc", 3)));
+    m("emoji pos b", string_pos("b", "a😀bc"));
+    m("emoji pos c", string_pos("c", "a😀bc"));
+    m("emoji count b", string_count("b", "a😀bcb"));
+    m("emoji upper", str4_bytes(string_upper(e)));
+    m("emoji lower", str4_bytes(string_lower("A😀B")));
+    m("emoji replace", str4_bytes(string_replace_all(e, "b", "c")));
+    m("emoji lettersdigits", str4_bytes(string_lettersdigits("a😀b1")));
+    m("music length", string_length("🎵xyz"));
+    m("music upper", str4_bytes(string_upper("🎵xyz")));
+    m("chr 128512", str4_bytes(chr(128512)));
+    m("chr 55296", str4_bytes(chr(55296)));
+    m("chr 0", str4_bytes(chr(0)));
+    m("chr 233", str4_bytes(chr(233)));
+    cut = str4_from_bytes(195);
+    m("cut bytes", str4_bytes(cut));
+    m("cut ord", ord(cut));
+    m("cut upper", str4_bytes(string_upper(cut)));
+    cut = str4_from_bytes(97, 226, 130);
+    m("cut3 bytes", str4_bytes(cut));
+    m("cut3 ord 2", ord(string_char_at(cut, 2)));
+    m("cut3 lower", str4_bytes(string_lower(cut)));
+    cut = str4_from_bytes(181, 120, 121, 122);
+    m("lone B5 length", string_length(cut));
+    m("lone B5 upper", str4_bytes(string_upper(cut)));
+    m("japanese length", string_length("日本"));
+    m("japanese upper", str4_bytes(string_upper("日本ａ")));
+}
+@event step_end
+n += 1;
+
+// keys4: what keys pressed with keyboard_key_press do to keyboard_lastchar and keyboard_string, two frames later:
+// a letter, Shift, Enter, Backspace, Tab, a letter with Shift down, io_clear before a key arrives, two keys at once,
+// and a key pressed and let go in the same frame. Each frame's line: ord(keyboard_lastchar), keyboard_string,
+// keyboard_lastkey and keyboard_key. It starts (k = 0) three frames into the room, after o_str4's long frames, and keeps
+// its lines until it ends (see log_hold).
+@object o_keys4_ctl
+@event create
+n = 0;
+k = -3;
+global.group = "keys4";
+log_hold();
+@event step_begin
+global.group = "keys4";
+k = n - 3;
+if (k >= 1 && k <= 25) m("begin n" + string(k), string(ord(keyboard_lastchar)) + " '" + keyboard_string + "' " + string(keyboard_lastkey) + " " + string(keyboard_key));
+@event step
+global.group = "keys4";
+if (k == 0) {
+    keyboard_string = "";
+    keyboard_lastchar = "";
+    keyboard_key_press(66);
+}
+if (k == 4) {
+    keyboard_key_release(66);
+    keyboard_key_press(16);
+}
+if (k == 6) {
+    keyboard_key_release(16);
+    keyboard_lastchar = "q";
+    keyboard_key_press(13);
+}
+if (k == 8) {
+    keyboard_key_release(13);
+    keyboard_lastchar = "r";
+    keyboard_clear(vk_space);
+    m("lastchar after keyboard_clear", ord(keyboard_lastchar));
+}
+if (k == 9) {
+    keyboard_string = "abc";
+    keyboard_lastchar = "s";
+    keyboard_key_press(8);
+}
+if (k == 11) {
+    keyboard_key_release(8);
+    keyboard_lastchar = "t";
+    keyboard_key_press(9);
+}
+if (k == 13) {
+    keyboard_key_release(9);
+    keyboard_key_press(16);
+}
+if (k == 14) keyboard_key_press(67);
+if (k == 16) {
+    keyboard_key_release(67);
+    keyboard_key_release(16);
+    keyboard_key_press(68);
+}
+if (k == 17) {
+    io_clear();
+    m("check D after io_clear", keyboard_check(68));
+}
+if (k == 18) {
+    m("check D n18", keyboard_check(68));
+    keyboard_key_release(68);
+    keyboard_key_press(69);
+    keyboard_key_press(70);
+}
+if (k == 20) {
+    keyboard_key_release(69);
+    keyboard_key_release(70);
+    keyboard_key_press(71);
+    keyboard_key_release(71);
+}
+if (k == 21) m("check G n21", string(keyboard_check(71)) + string(keyboard_check_pressed(71)) + string(keyboard_check_released(71)));
+if (k == 22) m("check G n22", string(keyboard_check(71)) + string(keyboard_check_pressed(71)) + string(keyboard_check_released(71)));
+if (k >= 0 && k <= 20) key_wait();
+@event step_end
+if (k == 27) {
+    log_flush();
+    room_goto_next();
+}
+n += 1;
+
+// ds4: a queue's slots after values leave it and when it grows, and what happens to lists and maps marked in others
+// when those are destroyed, cleared or have them taken out
+@object o_ds4_ctl
+@event create
+global.group = "ds4";
+var q, q2, q3, q4, i, mp, a, b, c, d, e, k, l, l2, s, w, dec, inner;
+q = ds_queue_create();
+ds_queue_enqueue(q, 1);
+ds_queue_enqueue(q, 2);
+ds_queue_enqueue(q, 3);
+m("queue dequeued", ds_queue_dequeue(q));
+m("queue after dequeue", ds_queue_write(q));
+q2 = ds_queue_create();
+for (i = 0; i < 17; i += 1) ds_queue_enqueue(q2, i);
+m("queue 17", ds_queue_write(q2));
+q3 = ds_queue_create();
+ds_queue_read(q3, ds_queue_write(q));
+m("queue read size", ds_queue_size(q3));
+m("queue read head", ds_queue_head(q3));
+q4 = ds_queue_create();
+for (i = 0; i < 16; i += 1) ds_queue_enqueue(q4, i);
+for (i = 0; i < 10; i += 1) ds_queue_dequeue(q4);
+for (i = 0; i < 5; i += 1) ds_queue_enqueue(q4, 100 + i);
+m("queue wrapped", ds_queue_write(q4));
+m("queue wrapped head", ds_queue_head(q4));
+
+mp = ds_map_create();
+a = ds_list_create();
+m("add_list", ds_map_add_list(mp, "a", a));
+b = ds_map_create();
+ds_map_add_map(mp, "b", b);
+ds_map_add(b, "x", 1);
+m("json nested map", json_encode(mp));
+m("write nested map", ds_map_write(mp));
+m("add_list existing", ds_map_add_list(mp, "a", 5));
+m("value after add_list existing", ds_map_find_value(mp, "a") == a);
+m("add new", ds_map_add(mp, "new", 1));
+ds_map_destroy(mp);
+m("map destroyed: its list", ds_exists(a, ds_type_list));
+m("map destroyed: its map", ds_exists(b, ds_type_map));
+
+mp = ds_map_create();
+a = ds_list_create();
+ds_map_add_list(mp, "a", a);
+ds_map_delete(mp, "a");
+m("delete: its list", ds_exists(a, ds_type_list));
+c = ds_list_create();
+ds_map_add_list(mp, "c", c);
+ds_map_replace_list(mp, "c", ds_list_create());
+m("replace_list: the old list", ds_exists(c, ds_type_list));
+d = ds_list_create();
+ds_map_add_list(mp, "d", d);
+ds_map_replace(mp, "d", 5);
+m("replace: the old list", ds_exists(d, ds_type_list));
+m("json after replace", json_encode(mp));
+e = ds_list_create();
+ds_map_add_list(mp, "e", e);
+ds_map_clear(mp);
+m("clear: its list", ds_exists(e, ds_type_list));
+ds_map_destroy(mp);
+
+l = ds_list_create();
+k = ds_map_create();
+ds_list_add(l, k);
+ds_list_mark_as_map(l, 0);
+ds_list_destroy(l);
+m("list destroyed: its map", ds_exists(k, ds_type_map));
+l = ds_list_create();
+ds_list_add(l, 4, 2, 3);
+m("add three", ds_list_size(l));
+l2 = ds_list_create();
+ds_list_add(l, l2);
+ds_list_mark_as_list(l, 3);
+ds_list_delete(l, 3);
+m("list delete: its list", ds_exists(l2, ds_type_list));
+w = ds_list_create();
+ds_list_add(w, 7);
+ds_list_add(l, w);
+ds_list_mark_as_list(l, 3);
+ds_list_add(l, 1);
+ds_list_sort(l, true);
+mp = ds_map_create();
+ds_map_add_list(mp, "l", l);
+ds_map_add_list(mp, "empty", ds_list_create());
+m("json sorted", json_encode(mp));
+s = ds_list_create();
+ds_list_read(s, ds_list_write(l));
+m("read back size", ds_list_size(s));
+m("read back list", list_text(s));
+ds_map_add_list(mp, "s", s);
+m("json read back", json_encode(mp));
+
+dec = json_decode('{ "a": [ 1, { "b": 2 } ], "c": "x" }');
+m("decoded", json_encode(dec));
+inner = ds_map_find_value(dec, "a");
+m("decoded list size", ds_list_size(inner));
+ds_map_destroy(dec);
+m("decoded destroyed: its list", ds_exists(inner, ds_type_list));
+m("decoded array", json_encode(json_decode('[ 1, 2 ]')));
+m("decoded true null", json_encode(json_decode('{ "t": true, "f": false, "n": null }')));
+
+// find4: instance_find(all) and with (all) over instances of different objects and depths
+@object o_f4a depth=0
+@object o_f4b depth=10
+@object o_f4_ctl
+@event create
+global.group = "find4";
+var i, s, a, b, c;
+a = instance_create(0, 0, o_f4a);
+b = instance_create(0, 0, o_f4b);
+c = instance_create(0, 0, o_f4a);
+m("ids", string(a) + " " + string(b) + " " + string(c));
+s = "";
+for (i = 0; i < instance_number(all); i += 1) s += " " + string(instance_find(all, i));
+m("find all", s);
+s = "";
+with (all) s += " " + string(id);
+m("with all", s);
+s = "";
+for (i = 0; i < instance_number(o_f4a); i += 1) s += " " + string(instance_find(o_f4a, i));
+m("find o_f4a", s);
+with (o_f4b) instance_destroy();
+s = "";
+with (all) s += " " + string(id);
+m("with all after destroy", s);
+
+// ---------------------------------------------------------------- round 5
+// str5: where the runner's own way of reading UTF-8 (a 4-byte character is read as a 3-byte one and a 2-byte one, see
+// str4) meets string_pos, string_count, string_replace, string_insert, string_delete and string_copy; positions that
+// are 0, negative, past the end or not whole; string_letters and string_digits on letters that aren't ASCII;
+// string_repeat of an emoji
+@object o_str5
+@event create
+global.group = "str5";
+var e, e2, cut;
+e = "a😀bc";
+m("pos quote", string_pos(chr(34), e));
+m("pos quote in emoji alone", string_pos(chr(34), "😀"));
+m("count quote", string_count(chr(34), e));
+m("replace quote", str4_bytes(string_replace_all(e, chr(34), "Q")));
+e2 = "a😀b😀c";
+m("replace emoji", str4_bytes(string_replace_all(e2, "😀", "x")));
+m("replace first emoji", str4_bytes(string_replace(e2, "😀", "x")));
+m("count emoji", string_count("😀", e2));
+m("pos emoji", string_pos("😀", e2));
+m("pos b", string_pos("b", e2));
+m("pos empty", string_pos("", "abc"));
+m("insert emoji", str4_bytes(string_insert("😀", "ab", 2)));
+m("insert emoji end", str4_bytes(string_insert("😀", "ab", 3)));
+m("insert past end", str4_bytes(string_insert("x", "a😀", 9)));
+m("insert at 0", str4_bytes(string_insert("x", "a😀", 0)));
+m("insert 1.5", str4_bytes(string_insert("x", "abcd", 1.5)));
+m("insert 2.5", str4_bytes(string_insert("x", "abcd", 2.5)));
+m("delete none", str4_bytes(string_delete(e, 2, 0)));
+m("delete past end", str4_bytes(string_delete(e, 9, 1)));
+m("delete at 0", str4_bytes(string_delete(e, 0, 2)));
+m("delete emoji", str4_bytes(string_delete(e, 2, 1)));
+m("delete tail of emoji", str4_bytes(string_delete(e, 3, 1)));
+m("delete 2.5", str4_bytes(string_delete("abcd", 2.5, 1)));
+m("delete count 1.5", str4_bytes(string_delete("abcd", 2, 1.5)));
+m("copy emoji", str4_bytes(string_copy(e, 2, 1)));
+m("copy to end", str4_bytes(string_copy(e, 2, 99)));
+m("copy at 0", str4_bytes(string_copy(e, 0, 2)));
+m("copy negative count", str4_bytes(string_copy(e, 2, -1)));
+m("copy 1.5", str4_bytes(string_copy("abcd", 1.5, 2)));
+m("copy 2.5", str4_bytes(string_copy("abcd", 2.5, 1.5)));
+cut = str4_from_bytes(97, 195);
+m("copy cut", str4_bytes(string_copy(cut, 2, 1)));
+m("cut length", string_length(cut));
+m("lower cut", str4_bytes(string_lower(cut)));
+m("char at 0", str4_bytes(string_char_at("abc", 0)));
+m("char at -1", str4_bytes(string_char_at("abc", -1)));
+m("char at 4", str4_bytes(string_char_at("abc", 4)));
+m("char at 1.5", str4_bytes(string_char_at("abc", 1.5)));
+m("char at 2.5", str4_bytes(string_char_at("abc", 2.5)));
+m("byte at 0", string_byte_at("abc", 0));
+m("byte at 9", string_byte_at("abc", 9));
+m("byte at emoji 4", string_byte_at("😀", 4));
+m("byte length emoji", string_byte_length("😀"));
+m("length emoji pair", string_length("😀😀"));
+m("ord emoji", ord("😀"));
+m("upper emoji then ascii", str4_bytes(string_upper("😀ab")));
+m("letters", str4_bytes(string_letters("aéあZ1_")));
+m("digits", str4_bytes(string_digits("1é２3")));
+m("lettersdigits", str4_bytes(string_lettersdigits("aé1２")));
+m("repeat emoji", str4_bytes(string_repeat("😀", 2)));
+m("repeat 0", str4_bytes(string_repeat("ab", 0)));
+m("repeat 2.5", str4_bytes(string_repeat("ab", 2.5)));
+
+// ds5: undefined kept in lists and maps (found, encoded as JSON, written), JSON's null, a list cleared with a list and
+// a map marked in it, a queue once it's empty and after ds_queue_clear, what an empty queue or stack gives, and several
+// values enqueued or pushed at once
+@object o_ds5_ctl
+@event create
+global.group = "ds5";
+var l, mp, c, d, l2, q, st, j, lst;
+var u, um;
+um = ds_map_create();
+u = ds_map_find_value(um, "none");
+ds_map_destroy(um);
+l = ds_list_create();
+ds_list_add(l, u);
+ds_list_add(l, 1);
+m("list undefined", is_undefined(ds_list_find_value(l, 0)));
+m("list size", ds_list_size(l));
+m("list 99", is_undefined(ds_list_find_value(l, 99)));
+m("list -1", is_undefined(ds_list_find_value(l, -1)));
+m("list write", ds_list_write(l));
+mp = ds_map_create();
+ds_map_add(mp, "u", u);
+m("map undefined", is_undefined(ds_map_find_value(mp, "u")));
+m("map exists", ds_map_exists(mp, "u"));
+m("map size", ds_map_size(mp));
+m("map json", json_encode(mp));
+m("map write", ds_map_write(mp));
+ds_map_add_list(mp, "l", l);
+m("map json with list", json_encode(mp));
+j = json_decode('{ "n": null, "a": 1 }');
+m("json null size", ds_map_size(j));
+m("json null exists", ds_map_exists(j, "n"));
+ds_map_destroy(j);
+j = json_decode('[ null, 1 ]');
+lst = ds_map_find_value(j, "default");
+m("json array size", ds_list_size(lst));
+m("json array null", is_undefined(ds_list_find_value(lst, 0)));
+m("json array again", json_encode(j));
+ds_map_destroy(j);
+j = json_decode('{ "a": [ null, { "b": null } ] }');
+m("json nested again", json_encode(j));
+ds_map_destroy(j);
+l2 = ds_list_create();
+c = ds_list_create();
+d = ds_map_create();
+ds_list_add(l2, c);
+ds_list_mark_as_list(l2, 0);
+ds_list_add(l2, d);
+ds_list_mark_as_map(l2, 1);
+ds_list_clear(l2);
+m("clear child list", ds_exists(c, ds_type_list));
+m("clear child map", ds_exists(d, ds_type_map));
+m("clear size", ds_list_size(l2));
+q = ds_queue_create();
+ds_queue_enqueue(q, 1);
+ds_queue_enqueue(q, 2);
+m("queue first", ds_queue_dequeue(q));
+m("queue second", ds_queue_dequeue(q));
+m("queue empty dequeue", is_undefined(ds_queue_dequeue(q)));
+m("queue empty head", is_undefined(ds_queue_head(q)));
+m("queue empty tail", is_undefined(ds_queue_tail(q)));
+m("queue empty size", ds_queue_size(q));
+m("queue emptied write", ds_queue_write(q));
+ds_queue_enqueue(q, 3);
+m("queue refilled write", ds_queue_write(q));
+ds_queue_clear(q);
+m("queue cleared write", ds_queue_write(q));
+ds_queue_enqueue(q, 4, 5, 6);
+m("queue three size", ds_queue_size(q));
+m("queue three write", ds_queue_write(q));
+m("queue head", ds_queue_head(q));
+m("queue tail", ds_queue_tail(q));
+st = ds_stack_create();
+m("stack empty pop", is_undefined(ds_stack_pop(st)));
+m("stack empty top", is_undefined(ds_stack_top(st)));
+ds_stack_push(st, 1, 2, 3);
+m("stack size", ds_stack_size(st));
+m("stack write", ds_stack_write(st));
+m("stack pop", ds_stack_pop(st));
+m("ids", string(l) + " " + string(mp) + " " + string(l2) + " " + string(c) + " " + string(d) + " " + string(q) + " " + string(st));
+ds_list_destroy(l2);
+ds_map_destroy(mp);
+m("list in destroyed map", ds_exists(l, ds_type_list));
+ds_queue_destroy(q);
+ds_stack_destroy(st);
+m("new list id", ds_list_create());
+
+// keys5: left Shift and left Ctrl pressed by their own codes, a key pressed again while it's down, a key let go that
+// isn't down, a key let go in the frame its press arrives (as in keys, but in light frames), and what
+// file_text_write_string does with CR and LF. It starts (k = 0) three frames into the room and keeps its lines until
+// it ends (see log_hold). Each begin line: keyboard_key, keyboard_lastkey, ord(keyboard_lastchar), keyboard_string,
+// then each key's check, pressed, released and direct.
+@script keys5_state
+var s, i, v;
+s = string(keyboard_key) + " " + string(keyboard_lastkey) + " " + string(ord(keyboard_lastchar)) + " '" + keyboard_string + "'";
+for (i = 1; i < argument_count; i += 1) {
+    v = argument[i];
+    s += " " + string(v) + ":" + string(keyboard_check(v)) + string(keyboard_check_pressed(v)) + string(keyboard_check_released(v)) + string(keyboard_check_direct(v));
+}
+m(argument0, s);
+
+@object o_keys5_ctl
+@event create
+n = 0;
+k = -3;
+global.group = "keys5";
+log_hold();
+@event step_begin
+global.group = "keys5";
+k = n - 3;
+if (k >= 1 && k <= 21) keys5_state("begin n" + string(k), 16, 160, 161, 17, 162, 65, 66, 75);
+@event step
+global.group = "keys5";
+if (k == 0) {
+    io_clear();
+    keyboard_lastkey = 0;
+    keyboard_key_press(160);
+}
+if (k == 2) keyboard_key_release(160);
+if (k == 4) keyboard_key_press(162);
+if (k == 6) keyboard_key_release(162);
+if (k == 8) keyboard_key_press(65);
+if (k == 10) keyboard_key_press(65);
+if (k == 12) keyboard_key_release(65);
+if (k == 14) keyboard_key_release(66);
+if (k == 16) keyboard_key_press(75);
+if (k == 17) keyboard_key_release(75);
+if (k == 22) {
+    var f;
+    f = file_text_open_write("keys5.txt");
+    file_text_write_string(f, "a" + chr(13) + "b" + chr(10) + "c" + chr(13) + chr(10) + "d");
+    file_text_writeln(f);
+    file_text_write_string(f, "e");
+    file_text_close(f);
+    file_bytes("keys5.txt");
+    f = file_text_open_read("keys5.txt");
+    m("read 1", flat(file_text_read_string(f)));
+    file_text_readln(f);
+    m("read 2", flat(file_text_read_string(f)));
+    file_text_readln(f);
+    m("read 3", flat(file_text_read_string(f)));
+    m("eof", file_text_eof(f));
+    file_text_close(f);
+    m("cr in a log line", "x" + chr(13) + "y");
+}
+if (k >= 0 && k <= 17) key_wait();
+@event step_end
+if (k == 23) {
+    log_flush();
+    room_goto_next();
+}
+n += 1;
+@event keypress:75
+ev("keys5", "keypress K");
+@event keyrelease:75
+ev("keys5", "keyrelease K");
+
+// ktime: when a key pressed with keyboard_key_press arrives if the frame it's pressed in runs long, before the press
+// or after it. Its lines go to reftest_time.txt, which isn't compared with ours: in the real runner, the answer is up
+// to Windows' timing.
+@script ktime_busy
+// Keeps the frame busy for argument0 microseconds (and for at most 300000 turns). In gm8player, whose clock moves only
+// between frames, it stops at once.
+var t0, i;
+t0 = get_timer();
+i = 0;
+while (get_timer() - t0 < argument0 && i < 300000) {
+    i += 1;
+    if (i == 1000 && get_timer() == t0) break;
+}
+return i;
+
+@script key_wait
+// After keys are pressed or let go with keyboard_key_press and keyboard_key_release, which the real runner does
+// through Windows: keeps the frame busy for 8 ms, so Windows has sent them on before the runner looks for them. Else
+// they can come a frame late (see ktime): in round 5, of three in a frame, the first came in time and the others not.
+ktime_busy(8000);
+
+@object o_ktime_ctl
+@event create
+n = 0;
+k = -3;
+seen_k = -1;
+seen_l = -1;
+gone_k = -1;
+gone_l = -1;
+times = "";
+turns = "";
+last_t = get_timer();
+@event step_begin
+k = n - 3;
+if (k >= 0 && k <= 22) times += " " + string(round((get_timer() - last_t) / 1000));
+last_t = get_timer();
+if (seen_k < 0 && keyboard_check(75)) seen_k = k;
+if (seen_l < 0 && keyboard_check(76)) seen_l = k;
+if (seen_k >= 0 && gone_k < 0 && !keyboard_check(75)) gone_k = k;
+if (seen_l >= 0 && gone_l < 0 && !keyboard_check(76)) gone_l = k;
+@event step
+if (k == 0) io_clear();
+if (k == 2) {
+    turns += " " + string(ktime_busy(40000));
+    keyboard_key_press(75);
+}
+if (k == 8) keyboard_key_release(75);
+if (k == 12) {
+    keyboard_key_press(76);
+    turns += " " + string(ktime_busy(40000));
+}
+if (k == 18) keyboard_key_release(76);
+@event step_end
+if (k == 23) {
+    var f;
+    f = file_text_open_write("reftest_time.txt");
+    file_text_write_string(f, "busy, then K pressed at 2: arrived at " + string(seen_k) + ", let go at 8: gone at " + string(gone_k));
+    file_text_writeln(f);
+    file_text_write_string(f, "L pressed at 12, then busy: arrived at " + string(seen_l) + ", let go at 18: gone at " + string(gone_l));
+    file_text_writeln(f);
+    file_text_write_string(f, "frame lengths (ms):" + times);
+    file_text_writeln(f);
+    file_text_write_string(f, "busy turns:" + turns);
+    file_text_writeln(f);
+    file_text_close(f);
+    room_goto_next();
+}
+n += 1;
+
+// ---------------------------------------------------------------- round 6
+// keys6: which key keyboard_key goes back to when the one it is is let go of while others are down (A, B, C pressed
+// in turn, then C let go; then B, A, C), and right Shift, right Ctrl, and Ctrl and Shift by their plain codes. It
+// starts (k = 0) three frames into the room, keeps its lines until it ends (see log_hold), and waits after pressing
+// keys (see key_wait).
+@object o_keys6_ctl
+@event create
+n = 0;
+k = -3;
+global.group = "keys6";
+log_hold();
+@event step_begin
+global.group = "keys6";
+k = n - 3;
+if (k >= 1 && k <= 37) keys5_state("begin n" + string(k), 16, 160, 161, 17, 162, 163, 65, 66, 67);
+@event step
+global.group = "keys6";
+if (k == 0) {
+    io_clear();
+    keyboard_lastkey = 0;
+    keyboard_key_press(65);
+}
+if (k == 2) keyboard_key_press(66);
+if (k == 4) keyboard_key_press(67);
+if (k == 6) keyboard_key_release(67);
+if (k == 8) {
+    keyboard_key_release(65);
+    keyboard_key_release(66);
+}
+if (k == 10) keyboard_key_press(66);
+if (k == 12) keyboard_key_press(65);
+if (k == 14) keyboard_key_press(67);
+if (k == 16) keyboard_key_release(67);
+if (k == 18) {
+    keyboard_key_release(65);
+    keyboard_key_release(66);
+}
+if (k == 20) keyboard_key_press(161);
+if (k == 22) keyboard_key_release(161);
+if (k == 24) keyboard_key_press(163);
+if (k == 26) keyboard_key_release(163);
+if (k == 28) keyboard_key_press(17);
+if (k == 30) keyboard_key_release(17);
+if (k == 32) keyboard_key_press(16);
+if (k == 34) keyboard_key_release(16);
+if (k >= 0 && k <= 34) key_wait();
+@event step_end
+if (k == 38) {
+    log_flush();
+    room_goto_next();
+}
+n += 1;
+
+// str6: what string_replace_all puts in for a string that isn't plain ASCII; string_insert past the end of an ASCII
+// string; string_delete, string_char_at, string_copy and string_upper where a string ends in the middle of a character;
+// string_pos in such a string
+@object o_str6
+@event create
+global.group = "str6";
+m("replace with emoji", str4_bytes(string_replace_all("a-b", "-", "😀")));
+m("replace with accent", str4_bytes(string_replace_all("a-b", "-", "é")));
+m("replace with cut", str4_bytes(string_replace_all("a-b", "-", str4_from_bytes(195))));
+m("insert past end", str4_bytes(string_insert("x", "ab", 9)));
+m("insert at end", str4_bytes(string_insert("x", "ab", 3)));
+m("insert negative", str4_bytes(string_insert("x", "ab", -1)));
+m("delete before cut", str4_bytes(string_delete("a😀", 1, 1)));
+m("delete before cut 2", str4_bytes(string_delete("ab😀", 1, 1)));
+m("char at cut", str4_bytes(string_char_at("a😀", 3)));
+// string_copy("a😀", 3, 1) takes the character the string ends in the middle of (80, then the end). The real runner gave
+// 80 with a length of 3 in one run and 2 in the next two: it reads past the end of the string, so the test leaves it out.
+m("upper cut", str4_bytes(string_upper("a😀")));
+m("pos a after emoji", string_pos("a", "😀a"));
+m("length a after emoji", string_length("😀a"));
+m("copy -0.5", str4_bytes(string_copy("abc", -0.5, 2)));
+m("char at 0.9", str4_bytes(string_char_at("abc", 0.9)));
+m("byte at 1.9", string_byte_at("abc", 1.9));
+m("repeat 1.6", str4_bytes(string_repeat("ab", 1.6)));
+m("chr 65.6", str4_bytes(chr(65.6)));
+m("chr 66.5", str4_bytes(chr(66.5)));
+m("format 2.5", string_format(2.5, 1, 0));
+m("format 3.5", string_format(3.5, 1, 0));
+
+// ds6: whether whole-number arguments that aren't whole are cut or rounded (lists, grids, arrays, instance_find), and
+// what slots a queue gets when it grows after ds_queue_clear, or when a new one does
+@object o_ds6_ctl
+@event create
+global.group = "ds6";
+var l, g, a, q, i, l2;
+l = ds_list_create();
+ds_list_add(l, 10, 20, 30);
+m("list 0.6", ds_list_find_value(l, 0.6));
+m("list 1.5", ds_list_find_value(l, 1.5));
+m("list 2.5", ds_list_find_value(l, 2.5));
+m("list 1.4", ds_list_find_value(l, 1.4));
+m("list -0.6", ds_list_find_value(l, -0.6));
+ds_list_set(l, 0.6, 99);
+m("list set 0.6", string(ds_list_find_value(l, 0)) + " " + string(ds_list_find_value(l, 1)));
+l2 = ds_list_create();
+ds_list_add(l2, 1, 2, 3);
+ds_list_set(l2, 5, 7);
+m("list set past end", string(ds_list_size(l2)) + " " + ds_list_write(l2));
+ds_list_destroy(l2);
+ds_list_destroy(l);
+g = ds_grid_create(3, 2);
+ds_grid_set(g, 0, 0, 10);
+ds_grid_set(g, 1, 0, 20);
+ds_grid_set(g, 2, 0, 30);
+ds_grid_set(g, 0, 1, 40);
+m("grid 0.6 0", ds_grid_get(g, 0.6, 0));
+m("grid 1.5 0", ds_grid_get(g, 1.5, 0));
+m("grid 0 0.6", ds_grid_get(g, 0, 0.6));
+m("grid 2.5 0", ds_grid_get(g, 2.5, 0));
+m("grid width 2.6", ds_grid_width(g));
+ds_grid_destroy(g);
+g = ds_grid_create(2.6, 1.5);
+m("grid made 2.6 1.5", string(ds_grid_width(g)) + " " + string(ds_grid_height(g)));
+ds_grid_destroy(g);
+a[0] = 10;
+a[1] = 20;
+a[2] = 30;
+m("array 0.6", a[0.6]);
+m("array 1.5", a[1.5]);
+m("array 2.5", a[2.5]);
+a[0.6] = 99;
+m("array set 0.6", string(a[0]) + " " + string(a[1]));
+m("find 0.6", instance_find(o_clock, 0.6));
+m("find 0.4", instance_find(o_clock, 0.4));
+q = ds_queue_create();
+for (i = 1; i <= 17; i += 1) ds_queue_enqueue(q, i);
+m("queue grown write", ds_queue_write(q));
+ds_queue_clear(q);
+for (i = 1; i <= 17; i += 1) ds_queue_enqueue(q, i);
+m("queue grown after clear write", ds_queue_write(q));
+ds_queue_destroy(q);
+
+// ---------------------------------------------------------------- round 7
+// draw7: which frame draw_sprite, draw_sprite_ext, draw_sprite with -1, and draw_self draw for a sub-image (or
+// image_index) that isn't whole or is out of range. Each draws s_frames on a black surface, and the pixel that's lit
+// says which frame it was.
+@script draw7_frame
+// The first 8 pixels of surface argument0's top row, where s_frames was drawn at 0, 0: '#' white, '.' black, '+'
+// anything else. Frame 0 is ##......, 1 ...##... and 2 ......##.
+var i, c, s;
+s = "";
+for (i = 0; i < 8; i += 1) {
+    c = surface_getpixel(argument0, i, 0);
+    if (c == 16777215) s += "#";
+    else if (c == 0) s += ".";
+    else s += "+";
+}
+return s;
+
+@script draw7_values
+// The sub-images the draw7 group tries
+global.d7[0] = 0;
+global.d7[1] = 0.4;
+global.d7[2] = 0.5;
+global.d7[3] = 0.6;
+global.d7[4] = 1;
+global.d7[5] = 1.5;
+global.d7[6] = 1.6;
+global.d7[7] = 2;
+global.d7[8] = 2.5;
+global.d7[9] = 2.6;
+global.d7[10] = 3;
+global.d7[11] = 3.6;
+global.d7[12] = 4.5;
+global.d7[13] = -0.4;
+global.d7[14] = -0.6;
+global.d7[15] = -1;
+global.d7[16] = -1.5;
+global.d7[17] = -2;
+global.d7[18] = -2.6;
+return 19;
+
+@object o_draw7_ctl sprite=s_frames invisible
+@event create
+n = 0;
+image_speed = 0;
+@event step
+global.group = "draw7";
+if (n == 1) {
+    var s, i, count, way, line;
+    count = draw7_values();
+    s = surface_create(8, 8);
+    for (way = 0; way < 4; way += 1) {
+        line = "";
+        for (i = 0; i < count; i += 1) {
+            image_index = 0;
+            if (way >= 2) image_index = global.d7[i];
+            surface_set_target(s);
+            draw_clear_alpha(c_black, 1);
+            if (way == 0) draw_sprite(s_frames, global.d7[i], 0, 0);
+            if (way == 1) draw_sprite_ext(s_frames, global.d7[i], 0, 0, 1, 1, 0, c_white, 1);
+            if (way == 2) draw_sprite(s_frames, -1, 0, 0);
+            if (way == 3) draw_self();
+            surface_reset_target();
+            line += string(draw7_frame(s)) + " ";
+        }
+        if (way == 0) m("draw_sprite", line);
+        if (way == 1) m("draw_sprite_ext", line);
+        if (way == 2) m("draw_sprite -1 with image_index", line);
+        if (way == 3) m("draw_self with image_index", line);
+    }
+    surface_free(s);
+    image_index = 0;
+}
+if (n == 2) room_goto_next();
+@event step_end
+n += 1;
+
+// misc7: whether other functions cut a fraction off a whole-number argument or round it, and how an alarm rounds
+@object o_misc7
+@event create
+global.group = "misc7";
+var l, g, a, i, x1, x2, x3, same2, same3;
+m("make_colour_rgb 100.6 0.6 0", make_colour_rgb(100.6, 0.6, 0));
+draw_set_colour(100.6);
+m("draw_set_colour 100.6", draw_get_colour());
+draw_set_colour(c_white);
+l = ds_list_create();
+ds_list_add(l, 10, 20, 30);
+ds_list_delete(l, 0.6);
+ds_list_insert(l, 1.6, 99);
+m("list delete 0.6 insert 1.6", ds_list_write(l));
+ds_list_destroy(l);
+g = ds_grid_create(1, 1);
+ds_grid_resize(g, 2.6, 1.6);
+m("grid resize 2.6 1.6", string(ds_grid_width(g)) + " " + string(ds_grid_height(g)));
+ds_grid_destroy(g);
+a = array_create(2.6);
+m("array_create 2.6", array_length_1d(a));
+random_set_seed(1.6);
+x1 = random(1);
+random_set_seed(1);
+x2 = random(1);
+random_set_seed(2);
+x3 = random(1);
+m("seed 1.6 is seed 1, seed 2", string(x1 == x2) + " " + string(x1 == x3));
+same2 = 0;
+same3 = 0;
+for (i = 1; i <= 20; i += 1) {
+    random_set_seed(i);
+    x1 = irandom(2.6);
+    random_set_seed(i);
+    x2 = irandom(2);
+    random_set_seed(i);
+    x3 = irandom(3);
+    same2 += (x1 == x2);
+    same3 += (x1 == x3);
+}
+m("irandom 2.6 like 2, like 3 (of 20)", string(same2) + " " + string(same3));
+alarm[0] = 2.5;
+m("alarm 2.5", alarm[0]);
+alarm[0] = 3.5;
+m("alarm 3.5", alarm[0]);
+alarm[0] = 0.5;
+m("alarm 0.5", alarm[0]);
+alarm[0] = 1.4;
+m("alarm 1.4", alarm[0]);
+alarm[0] = -0.5;
+m("alarm -0.5", alarm[0]);
+alarm[0] = -1.5;
+m("alarm -1.5", alarm[0]);
+alarm[0] = -1;
+
+// ---------------------------------------------------------------- rooms
+
+@room r_init
+@code
+log("start room creation code");
+@inst o_clock 0 0
+@inst o_main 0 0
+@inst o_s1 0 0
+log("start creation code s1 " + string(id));
+@inst o_s2 0 0
+log("start creation code s2 " + string(id));
+@inst o_s1 0 0
+log("start creation code s1 " + string(id));
+
+@room r_order
+@inst o_oa 0 0
+@inst o_ob 0 0
+@inst o_oc 0 0
+@inst o_oa 0 0
+global.order_mover = id;
+@inst o_ob 0 0
+@inst o_oc 0 0
+@inst o_next 0 0
+
+@room r_create
+@inst o_spawner 0 0
+@inst o_watch 0 0
+@inst o_replacer 0 0
+@inst o_next 0 0
+
+@room r_destroy
+@inst o_d 0 0
+global.d1 = id;
+@inst o_d 0 0
+global.d2 = id;
+@inst o_d 0 0
+global.d3 = id;
+@inst o_d 0 0
+global.d4 = id;
+@inst o_next 0 0
+
+@room r_with
+@inst o_w 0 0
+global.w1 = id;
+@inst o_wc 0 0
+@inst o_w 0 0
+@inst o_wc 0 0
+@inst o_w 0 0
+@inst o_with_ctl 0 0
+
+@room r_values
+@inst o_val 0 0
+@inst o_next 0 0
+
+@room r_motion
+@inst o_m1 0 0
+@inst o_m2 0 0
+@inst o_m3 0 0
+@inst o_m4 0 0
+
+@room r_anim
+@inst o_an1 0 0
+@inst o_an2 0 0
+@inst o_an3 0 0
+@inst o_an4 0 0
+
+@room r_collide
+@inst o_block 64 64
+@inst o_spike 128 64
+@inst o_odd 192 64
+@inst o_odd 256 64
+image_index = 1;
+image_speed = 0;
+@inst o_odd 192 128
+image_angle = 30;
+image_xscale = 2;
+@inst o_spike 128 128
+image_xscale = -1.5;
+image_yscale = 0.75;
+@inst o_probe 0 0
+
+@room r_hit
+@inst o_hitter 20 200
+@inst o_wall 40 200
+@inst o_faller 100 200
+@inst o_floor 100 230
+
+@room r_rng
+@inst o_rng_ctl 0 0
+
+@room r_math
+@inst o_math_ctl 0 0
+
+@room r_str
+@inst o_str_ctl 0 0
+
+@room r_ds
+@inst o_ds_ctl 0 0
+
+@room r_misc
+@inst o_misc_ctl 0 0
+
+@room r_keys
+@inst o_keys_ctl 0 0
+
+@room r_move
+@inst o_solid 160 160
+@inst o_solid 176 160
+@inst o_ghost 224 160
+@inst o_mover 0 0
+
+@room r_bounce
+@inst o_solid 140 96
+@inst o_solid 140 112
+@inst o_solid 92 128
+@inst o_solid 108 128
+@inst o_solid 124 128
+@inst o_bouncer 120 100
+
+@room r_deact
+@inst o_da 0 0
+@inst o_da 0 0
+global.da2 = id;
+@inst o_da 0 0
+@inst o_deact_ctl 0 0
+
+@room r_ini
+@inst o_ini_ctl 0 0
+
+@room r_goto_a
+@inst o_keep 0 0
+@inst o_ga 0 0
+global.ga1 = id;
+@inst o_ga 0 0
+
+@room r_goto_b
+@inst o_gb 0 0
+@inst o_next 0 0
+
+@room r_rr
+@code
+if (!variable_global_exists("rr_visits")) global.rr_visits = 0;
+global.rr_visits += 1;
+log("rr room creation code visit " + string(global.rr_visits));
+@inst o_rr 0 0
+global.rr1 = id;
+log("rr creation code " + string(id));
+@inst o_rr 0 0
+
+@room r_spawn
+@inst o_menu 0 0
+@inst o_menu_r 0 0
+@inst o_self 0 0
+@inst o_next 0 0
+
+@room r_anim2
+@inst o_an5 0 0
+@inst o_an6 0 0
+@inst o_an7 0 0
+@inst o_an8 0 0
+
+@room r_speed2
+@inst o_sp2 0 0
+@inst o_grav 0 0
+@inst o_grav2 0 0
+@inst o_grav3 0 0
+@inst o_next 0 0
+
+@room r_math2
+@inst o_math2 0 0
+@inst o_str2 0 0
+@inst o_ds2 0 0
+@inst o_next 0 0
+
+@room r_depth2
+@inst o_dp 0 0
+global.dp1 = id;
+@inst o_dp 0 0
+global.dp2 = id;
+@inst o_dp 0 0
+global.dp3 = id;
+@inst o_dp 0 0
+global.dp4 = id;
+@inst o_dp_ctl 0 0
+
+@room r_deact2
+@inst o_dq 0 0
+global.dq1 = id;
+@inst o_dq 0 0
+global.dq2 = id;
+@inst o_dq 0 0
+global.dq3 = id;
+@inst o_dq 0 0
+@inst o_dq2 0 0
+@inst o_dq_ctl 0 0
+
+@room r_bbox2
+@inst o_bb 0 0
+@inst o_next 0 0
+
+@room r_edge2
+@inst o_block 64 64
+@inst o_spike 128 64
+@inst o_edge 0 0
+
+@room r_order3
+@inst o_h2 0 0
+global.q0 = id;
+@inst o_h2 0 0
+@inst o_h2 0 0
+image_xscale = -1;
+@inst o_h2 0 0
+@inst o_h2 0 0
+global.q4 = id;
+@inst o_h2 0 0
+@inst o_h_ctl 0 0
+
+@room r_coll3 width=640 height=240
+@inst o_x1 100 100
+global.x0 = id;
+global.x1a = id;
+hspeed = 1;
+@inst o_x1 300 100
+global.x1b = id;
+@inst o_x2 104 100
+@inst o_x3 110 100
+@inst o_x4 102 100
+@inst o_x5 306 100
+@inst o_x3 296 100
+@inst o_x2 304 100
+@inst o_x_ctl 0 0
+
+@room r_coll3b width=320 height=240
+@inst o_y3 0 116
+image_xscale = 20;
+@inst o_y1 280 100
+@inst o_y2 320 84
+image_yscale = 3;
+@inst o_y_ctl 0 0
+
+@room r_coll3c width=320 height=240
+@inst o_y3 0 116
+image_xscale = 20;
+@inst o_y_ctl 0 0
+
+@room r_str3
+@inst o_str3 0 0
+@inst o_keys3_ctl 0 0
+@inst o_ds3_ctl 0 0
+
+@room r_edge3 width=64 height=48
+@inst o_e3_ctl 0 0
+@inst o_e 40 16
+name = "right"; hspeed = 4;
+@inst o_e 8 16
+name = "left"; hspeed = -4;
+@inst o_e 24 24
+name = "down"; vspeed = 4;
+@inst o_e 48 0
+name = "half"; hspeed = 0.5;
+@inst o_e -40 16
+name = "out_left";
+@inst o_e 48 32
+name = "x48";
+@inst o_e 49 32
+name = "x49";
+@inst o_e 64 0
+name = "x64";
+@inst o_e 0 -1
+name = "y_m1";
+@inst o_e_ns 62 10
+name = "ns_move"; hspeed = 1;
+@inst o_e_ns 64 20
+name = "ns64";
+@inst o_e_ns 0 0
+name = "ns0";
+@inst o_e_ns -1 30
+name = "ns_m1";
+
+@room r_round4
+@inst o_str4 0 0
+@inst o_keys4_ctl 0 0
+@inst o_ds4_ctl 0 0
+@inst o_f4_ctl 0 0
+
+@room r_round5
+@inst o_str5 0 0
+@inst o_ds5_ctl 0 0
+@inst o_keys5_ctl 0 0
+
+@room r_round6
+@inst o_str6 0 0
+@inst o_ds6_ctl 0 0
+@inst o_keys6_ctl 0 0
+
+@room r_round7
+@inst o_misc7 0 0
+@inst o_draw7_ctl 0 0
+
+@room r_ktime
+@inst o_ktime_ctl 0 0
+
+@room r_restart
+@inst o_restart_ctl 0 0

@@ -314,7 +314,10 @@ pub fn before_frame(game: &mut Game) {
     if let Some(events) = cfg.keys.get(&next) {
         for &input in events {
             match input {
-                Input::Key(true, vk) => game.input.button_press(vk, true),
+                Input::Key(true, vk) => {
+                    game.input.button_press(vk, true);
+                    game.input.type_key(vk);
+                },
                 Input::Key(false, vk) => game.input.button_release(vk, true),
                 Input::Mouse(true, button) => game.input.mouse_press(button, true),
                 Input::Mouse(false, button) => game.input.mouse_release(button, true),

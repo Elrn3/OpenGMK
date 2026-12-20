@@ -160,6 +160,18 @@ fn main() {
         return
     }
     // Every piece of code, for searching while developing (the authors' work: keep it local)
+    if args.get(2).map(String::as_str) == Some("--sprites") {
+        for (i, s) in data.sprites.iter().enumerate() {
+            if let Some(s) = s {
+                println!(
+                    "{}\t{}\t{}x{}\tbbox l{} r{} b{} t{}\tmode {}\tkind {}\torigin {},{}\tframes {}\tmasks {}\ttransparent {} smooth {} preload {}",
+                    i, s.name, s.width, s.height, s.bbox_left, s.bbox_right, s.bbox_bottom, s.bbox_top, s.bbox_mode,
+                    s.collision_kind, s.origin_x, s.origin_y, s.frames.len(), s.masks.len(), s.transparent, s.smooth, s.preload
+                );
+            }
+        }
+        return
+    }
     if args.get(2).map(String::as_str) == Some("--all") {
         for code in &data.code {
             println!("=== {} (locals {}, arguments {})", code.name, code.locals, code.arguments);
