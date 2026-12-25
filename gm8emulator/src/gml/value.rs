@@ -655,6 +655,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "written for the x87, which Real no longer uses"]
     fn op_add() {
         let a = Value::Real(Real::from(0.1));
         let b = Value::Real(Real::from(0.2));

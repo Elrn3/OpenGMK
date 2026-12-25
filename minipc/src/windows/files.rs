@@ -571,7 +571,7 @@ impl Pc {
 
     fn write_console(&mut self, text: &str) {
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            self.log(format_args!("{}", line.trim_end()));
+            self.log_text(line.trim_end());
         }
     }
 

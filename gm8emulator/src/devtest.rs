@@ -116,7 +116,8 @@ pub fn init_reports(exe: &std::path::Path, data: &[u8]) -> Result<(), String> {
         dir: if dir.is_absolute() { dir } else { std::env::current_dir().unwrap_or_default().join(dir) },
         game: folder.unwrap_or_default(),
         about: format!("device: {}", std::env::consts::OS),
-        added: None,
+        unpacked: None,
+        known_saves: Vec::new(),
     };
     crate::report::enable(settings, exe, data);
     start_replay()

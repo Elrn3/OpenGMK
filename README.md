@@ -1,5 +1,12 @@
 # OpenGMK
 
+> [!NOTE]
+> This is a changed copy of [OpenGMK](https://github.com/OpenGMK/OpenGMK) for
+> [gm8player](../../../gm8player), an Android app that plays fangames made with GameMaker 8, 8.2 and
+> GameMaker: Studio 1.4. The changes, made since December 2026, are on the `gm8player-android` branch and are
+> listed in gm8player's `docs/opengmk-changes.md`. Please report problems with this copy to gm8player, not to
+> OpenGMK's authors. What follows is OpenGMK's own text.
+
 **OpenGMK** is a modern rewrite of the proprietary GameMaker Classic engines,
 providing a full sourceport of the runner, a decompiler, a TASing framework,
 and libraries for working with gamedata yourself.

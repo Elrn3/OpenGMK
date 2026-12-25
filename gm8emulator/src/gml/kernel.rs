@@ -6,7 +6,7 @@ use crate::{
     action, asset,
     game::{
         dialogs::{self, Dialog},
-        draw, external, gm_save::GMSave, model, particle, pathfinding, platform, registry, replay, surface::Surface,
+        draw, external, gm_save::GMSave, model, particle, pathfinding, registry, replay, surface::Surface,
         transition::UserTransition, view::View, Game, GameClock, GetAsset, PlayType, SceneChange, Version,
     },
     gml::{
@@ -23,6 +23,8 @@ use crate::{
     render::{BlendType, Fog, Light, Renderer, Scaling},
     tile::Tile,
 };
+#[cfg(target_os = "windows")]
+use crate::game::platform;
 use image::RgbaImage;
 use ramen::window::Cursor;
 use std::{
@@ -7623,11 +7625,7 @@ impl Game {
     pub fn keyboard_check(&self, args: &[Value]) -> gml::Result<Value> {
         let key = expect_args!(args, [int])?;
         match u8::try_from(key) {
-            Ok(vk) => {
-                // gm8player: noted for the Android front end's key picker (see game/used_keys.rs)
-                crate::game::used_keys::mark(vk);
-                Ok(self.input.keyboard_check(vk).into())
-            },
+            Ok(vk) => Ok(self.input.keyboard_check(vk).into()),
             _ => Ok(gml::FALSE.into()),
         }
     }
@@ -7635,11 +7633,7 @@ impl Game {
     pub fn keyboard_check_pressed(&self, args: &[Value]) -> gml::Result<Value> {
         let key = expect_args!(args, [int])?;
         match u8::try_from(key) {
-            Ok(vk) => {
-                // gm8player: noted for the Android front end's key picker (see game/used_keys.rs)
-                crate::game::used_keys::mark(vk);
-                Ok(self.input.keyboard_check_pressed(vk).into())
-            },
+            Ok(vk) => Ok(self.input.keyboard_check_pressed(vk).into()),
             _ => Ok(gml::FALSE.into()),
         }
     }
@@ -7647,11 +7641,7 @@ impl Game {
     pub fn keyboard_check_released(&self, args: &[Value]) -> gml::Result<Value> {
         let key = expect_args!(args, [int])?;
         match u8::try_from(key) {
-            Ok(vk) => {
-                // gm8player: noted for the Android front end's key picker (see game/used_keys.rs)
-                crate::game::used_keys::mark(vk);
-                Ok(self.input.keyboard_check_released(vk).into())
-            },
+            Ok(vk) => Ok(self.input.keyboard_check_released(vk).into()),
             _ => Ok(gml::FALSE.into()),
         }
     }
@@ -7659,11 +7649,7 @@ impl Game {
     pub fn keyboard_check_direct(&self, args: &[Value]) -> gml::Result<Value> {
         let key = expect_args!(args, [int])?;
         match u8::try_from(key) {
-            Ok(vk) => {
-                // gm8player: noted for the Android front end's key picker (see game/used_keys.rs)
-                crate::game::used_keys::mark(vk);
-                Ok(self.input.keyboard_check_direct(vk).into())
-            },
+            Ok(vk) => Ok(self.input.keyboard_check_direct(vk).into()),
             _ => Ok(gml::FALSE.into()),
         }
     }
@@ -8262,7 +8248,10 @@ impl Game {
 
     pub fn show_debug_message(&self, args: &[Value]) -> gml::Result<Value> {
         let message = expect_args!(args, [any])?;
-        println!("{}", self.decode_str(message.repr().as_ref()));
+        // Marked as the game's own words: bug reports for everyone to see leave them out (see PublicReport.java)
+        for line in self.decode_str(message.repr().as_ref()).lines() {
+            println!("[game] {}", line);
+        }
         Ok(Default::default())
     }
 

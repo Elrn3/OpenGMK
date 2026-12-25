@@ -19,7 +19,6 @@ pub mod runtime_errors;
 pub mod savestate;
 pub mod surface;
 pub mod transition;
-pub mod used_keys;
 pub mod user_folders;
 pub mod view;
 
@@ -1334,8 +1333,6 @@ impl Game {
             })
             .collect::<Vec<_>>();
 
-        // gm8player: the keys a game uses are noted from here on (see used_keys.rs)
-        used_keys::clear();
         // Make event holder lists
         let mut event_holders: [IndexMap<u32, Rc<RefCell<Vec<i32>>>>; 12] = Default::default();
         Self::fill_event_holders(&mut event_holders, &objects, false);
@@ -1543,15 +1540,6 @@ impl Game {
         objects: &Vec<Option<Box<Object>>>,
         gms: bool,
     ) {
-        // gm8player: keys with keyboard events are keys the game uses (see used_keys.rs)
-        for object in objects.iter().flatten() {
-            for event in [ev::KEYBOARD, ev::KEYPRESS, ev::KEYRELEASE] {
-                for (&key, _) in object.events[event].iter() {
-                    used_keys::mark(key as u8);
-                }
-            }
-        }
-
         for object in objects.iter().flatten() {
             for (holder_list, object_events) in event_holders.iter_mut().zip(object.events.iter()) {
                 for (sub, _) in object_events.iter() {

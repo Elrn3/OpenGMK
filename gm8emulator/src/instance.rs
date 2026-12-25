@@ -9,7 +9,6 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
-    f64,
     rc::Rc,
 };
 

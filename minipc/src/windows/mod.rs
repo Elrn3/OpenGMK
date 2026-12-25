@@ -479,6 +479,14 @@ impl Pc {
         self.host.log(&line.to_string());
     }
 
+    /// Something the program itself wrote. It's marked as that, as it belongs to whoever made the program: bug reports
+    /// for everyone to see leave it out (see PublicReport.java).
+    fn log_text(&mut self, text: &str) {
+        for line in text.lines() {
+            self.log(format_args!("[game] {}", line));
+        }
+    }
+
     /// Something that's only of interest when looking for a mistake
     fn note(&mut self, line: std::fmt::Arguments) {
         if self.verbose || self.trace {

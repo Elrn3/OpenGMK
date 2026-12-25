@@ -71,9 +71,11 @@ pub struct Settings {
     pub game: String,
     /// Lines about the app and the device
     pub about: String,
-    /// When the game was added: the files in its folder that changed later are taken for its saves. Without it, the
-    /// time of its exe is used.
-    pub added: Option<SystemTime>,
+    /// When the game had been unpacked, if that's known: the files in its folder that changed later are taken for its
+    /// saves. Without it, that's worked out from the files' times (see `unpacked_by`).
+    pub unpacked: Option<SystemTime>,
+    /// Files that are saves even if they're older than that: they came from another device
+    pub known_saves: Vec<PathBuf>,
 }
 
 /// What can differ between runs when a game starts
@@ -222,14 +224,15 @@ fn with<T>(f: impl FnOnce(&mut Recorder) -> T) -> Option<T> {
 }
 
 /// Starts recording for the game in `exe`. Call before the game is launched.
-pub fn enable(settings: Settings, exe: &Path, data: &[u8]) {
+pub fn enable(mut settings: Settings, exe: &Path, data: &[u8]) {
     let folder = exe.parent().map(Path::to_path_buf).unwrap_or_default();
-    let (exe_path, added, dir) = (exe.to_path_buf(), settings.added, settings.dir.clone());
+    let (exe_path, unpacked, dir) = (exe.to_path_buf(), settings.unpacked, settings.dir.clone());
+    let known_saves = std::mem::take(&mut settings.known_saves);
     let start_files = std::thread::Builder::new()
         .name("report-files".into())
         .spawn(move || {
             remove_parts(&dir);
-            start_files(&folder, &exe_path, added)
+            start_files(&folder, &exe_path, unpacked, &known_saves)
         })
         .ok();
     let recorder = Recorder {
@@ -735,18 +738,31 @@ fn identify(exe: &Path, data: &[u8]) -> String {
     text
 }
 
-/// Looks through the game's folder, and reads the small files that changed after the game was added, newest first
-fn start_files(folder: &Path, exe: &Path, added: Option<SystemTime>) -> StartFiles {
+/// When the last of the game's own files had been written, going by the times and sizes of all files in its folder. A
+/// game's files are written one after the other when it's unpacked, so what comes after a pause (longer than it takes
+/// to write that file on a slow device) is from the game itself, even if it was played right away. (The app has the
+/// same rule for exporting saves: see SaveFiles.java.)
+fn unpacked_by(exe: SystemTime, files: impl Iterator<Item = (SystemTime, u64)>) -> SystemTime {
+    const PAUSE: Duration = Duration::from_secs(1);
+    const BYTES_PER_MS: u64 = 2000;
+    let mut later: Vec<(SystemTime, u64)> = files.filter(|&(time, _)| time > exe).collect();
+    later.sort_unstable();
+    let mut last = exe;
+    for (time, size) in later {
+        let longest = PAUSE + Duration::from_millis(size / BYTES_PER_MS);
+        if time.duration_since(last).map_or(false, |pause| pause > longest) {
+            break
+        }
+        last = time;
+    }
+    last
+}
+
+/// Looks through the game's folder, and reads the small files that changed after the game was unpacked, or are known to
+/// be saves, newest first
+fn start_files(folder: &Path, exe: &Path, unpacked: Option<SystemTime>, known: &[PathBuf]) -> StartFiles {
     const MOST_FILES: usize = 20_000;
     let exe_time = fs::metadata(exe).and_then(|m| m.modified()).ok();
-    // Unpacking a game takes a while, so without the time it was done, files from the next two minutes count as its own.
-    // (An exe that's newer than the game was unpacked again later, from a self-extracting exe.)
-    let added = match (added, exe_time) {
-        (Some(added), Some(exe_time)) if exe_time > added => exe_time + Duration::from_secs(120),
-        (Some(added), _) => added,
-        (None, Some(exe_time)) => exe_time + Duration::from_secs(120),
-        (None, None) => return Default::default(),
-    };
     let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
     let mut empty_folders = Vec::new();
     let mut folders = vec![PathBuf::new()];
@@ -766,9 +782,15 @@ fn start_files(folder: &Path, exe: &Path, added: Option<SystemTime>) -> StartFil
         }
     }
     files.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    let unpacked = match (unpacked, exe_time) {
+        // (An exe that's newer was unpacked again later, from a self-extracting exe)
+        (Some(unpacked), exe_time) if exe_time.map_or(true, |exe_time| exe_time <= unpacked) => unpacked,
+        (_, Some(exe_time)) => unpacked_by(exe_time, files.iter().map(|&(_, size, time)| (time, size))),
+        _ => return Default::default(),
+    };
     let (mut result, mut total) = (StartFiles::default(), 0);
     for (path, size, time) in files {
-        let later = time > added;
+        let later = time > unpacked || known.contains(&folder.join(&path));
         let seconds = time.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut kept = false;
         if later && size <= START_FILE && total + size <= START_FILES {
@@ -1565,7 +1587,24 @@ mod tests {
     }
 
     #[test]
-    fn saves_are_the_files_changed_after_the_game_was_added() {
+    fn a_game_is_unpacked_until_the_first_pause() {
+        let at = |ms: u64| SystemTime::UNIX_EPOCH + Duration::from_millis(1_000_000_000 + ms);
+        let by = |files: &[(u64, u64)]| {
+            let end = unpacked_by(at(0), files.iter().map(|&(ms, size)| (at(ms), size)));
+            end.duration_since(at(0)).unwrap().as_millis()
+        };
+        assert_eq!(by(&[]), 0);
+        // In any order, for longer than the pause altogether
+        assert_eq!(by(&[(2300, 5), (900, 5), (1600, 5), (0, 5)]), 2300);
+        // It takes a minute to write 200 MB
+        assert_eq!(by(&[(60_000, 200_000_000), (60_500, 5)]), 60_500);
+        // Played at once, and once more much later
+        assert_eq!(by(&[(5_000_000, 5), (10, 5), (1900, 5)]), 10);
+        assert_eq!(by(&[(1001, 5)]), 0);
+    }
+
+    #[test]
+    fn saves_are_the_files_changed_after_the_game_was_unpacked() {
         let dir = std::env::temp_dir().join(format!("gm8player_report_{}", std::process::id()));
         fs::create_dir_all(dir.join("Data")).unwrap();
         fs::create_dir_all(dir.join("Empty")).unwrap();
@@ -1577,21 +1616,25 @@ mod tests {
         let set_exe_time = |time: SystemTime| {
             fs::File::options().write(true).open(dir.join("game.exe")).unwrap().set_modified(time).unwrap()
         };
-        let saves = |added: Option<SystemTime>| {
-            let files = start_files(&dir, &dir.join("game.exe"), added);
+        let saves_with = |unpacked: Option<SystemTime>, known: &[PathBuf]| {
+            let files = start_files(&dir, &dir.join("game.exe"), unpacked, known);
             assert_eq!(files.list.lines().count(), 4);
             assert_eq!(files.list.lines().last().map(|line| line.ends_with(" 0 Empty/")), Some(true));
             let names = files.saves.iter().map(|(path, _)| path.to_string_lossy().replace('\\', "/"));
             (names.collect::<Vec<_>>(), files.list.lines().any(|line| line.starts_with('+') && line.ends_with("big")))
         };
-        // Added an hour ago, and played since
+        let saves = |unpacked: Option<SystemTime>| saves_with(unpacked, &[]);
+        // Unpacked an hour ago, and played since
         set_exe_time(now - hours(2));
         assert_eq!(saves(Some(now - hours(1))), (vec!["Data/save1".into()], true));
         // Without that time, the exe's counts
         assert_eq!(saves(None), (vec!["Data/save1".into()], true));
-        // Not played since it was added
+        // Not played since it was unpacked
         assert_eq!(saves(Some(now + hours(1))), (vec![], false));
-        // Its exe is as new as the rest: it was unpacked again after the game was added
+        // But this one came from another device
+        let known = [dir.join("Data/save1")];
+        assert_eq!(saves_with(Some(now + hours(1)), &known), (vec!["Data/save1".into()], false));
+        // Its exe is as new as the rest: it was unpacked again after that
         set_exe_time(now);
         assert_eq!(saves(Some(now - hours(1))), (vec![], false));
         fs::remove_dir_all(&dir).unwrap();

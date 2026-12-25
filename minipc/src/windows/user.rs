@@ -720,7 +720,7 @@ impl Pc {
             _ => &[OK],
         };
         let names = buttons.iter().map(|button| button.1.to_string()).collect();
-        self.log(format_args!("message box: {}: {}", title, text));
+        self.log_text(&format!("message box: {}: {}", title, text));
         let answer = self.ask(Question { title, text, buttons: names, input: None });
         // Closing it is the same as its cancel button. Without that, it's the last one.
         let closed = buttons.iter().find(|button| button.0 == 2).or(buttons.last());
@@ -863,7 +863,7 @@ impl Pc {
         let input = field.and_then(|field| self.user.windows.iter().find(|window| window.handle == field));
         let input = input.map(|window| window.title.clone());
         let names = buttons.iter().map(|button| button.2.clone()).collect();
-        self.log(format_args!("dialog: {}: {}", title, text));
+        self.log_text(&format!("dialog: {}: {}", title, text));
         let answer = self.ask(Question { title, text, buttons: names, input });
         if let Some(window) = field.and_then(|field| self.user.window(field)) {
             window.title = answer.input;
