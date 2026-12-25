@@ -1,4 +1,4 @@
-//! Functions GameMaker: Studio 1.4 added to GM8's or changed, and the state they need (gm8player).
+//! Functions GameMaker: Studio 1.4 added to GM8's or changed, and the state they need (IWannaOpen).
 //!
 //! Everything else the games call is OpenGMK's own GM8 function of the same name (see vm.rs).
 

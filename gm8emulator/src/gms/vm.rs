@@ -1,4 +1,4 @@
-//! Runs GameMaker: Studio 1.4 bytecode (gm8player).
+//! Runs GameMaker: Studio 1.4 bytecode (IWannaOpen).
 //!
 //! The code is for a stack machine, and runs here much as in GameMaker: Studio's own runner. Values are reals,
 //! strings, arrays or "undefined". Variables live in the instances (`Instance::gms_vars`), in the globals here, or in

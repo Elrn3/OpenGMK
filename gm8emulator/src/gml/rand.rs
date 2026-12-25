@@ -24,17 +24,17 @@ impl Random {
         Self(rand_int(), None)
     }
 
-    /// gm8player: GameMaker: Studio's generator. Its seed is 0 when the game starts.
+    /// IWannaOpen: GameMaker: Studio's generator. Its seed is 0 when the game starts.
     pub fn gms(seed: u32) -> Self {
         Self(seed as i32, Some(Box::new(Well512::new(seed))))
     }
 
-    /// gm8player: whether this is GameMaker: Studio's generator
+    /// IWannaOpen: whether this is GameMaker: Studio's generator
     pub fn is_gms(&self) -> bool {
         self.1.is_some()
     }
 
-    /// gm8player: GameMaker: Studio's next 32 random bits
+    /// IWannaOpen: GameMaker: Studio's next 32 random bits
     pub fn next_u32(&mut self) -> u32 {
         match &mut self.1 {
             Some(well) => well.next(),
@@ -90,7 +90,7 @@ impl Random {
     #[inline]
     pub fn next(&mut self, bound: f64) -> f64 {
         if let Some(well) = &mut self.1 {
-            // gm8player: one 32-bit value, as a fraction of 2^32
+            // IWannaOpen: one 32-bit value, as a fraction of 2^32
             return f64::from(well.next()) * f64::from_bits(INT_STEP) * bound
         }
         self.cycle(); // cycle seed
@@ -116,7 +116,7 @@ impl Random {
 }
 
 impl Random {
-    /// gm8player: GameMaker: Studio's irandom: 63 bits from two values (the second one's low 31 bits on top), modulo
+    /// IWannaOpen: GameMaker: Studio's irandom: 63 bits from two values (the second one's low 31 bits on top), modulo
     /// the number of possible results
     pub fn gms_int(&mut self, count: u64) -> u64 {
         let low = u64::from(self.next_u32());
@@ -133,7 +133,7 @@ fn rand_int() -> i32 {
     i32::from_le_bytes(unsafe { bytes.assume_init() })
 }
 
-// gm8player: GameMaker: Studio's generator. It's WELL512a (Chris Lomont's public-domain version), and
+// IWannaOpen: GameMaker: Studio's generator. It's WELL512a (Chris Lomont's public-domain version), and
 // random_set_seed fills its 16 words from the seed the way the real runner does. This matches 240 values that
 // GameMaker: Studio 1.4.1804 gave for ten seeds, and its irandom, random_range, choose and ds_list_shuffle results.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

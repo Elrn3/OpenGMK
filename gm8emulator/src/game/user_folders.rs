@@ -1,4 +1,4 @@
-//! A Windows user's folders, for games on systems that have none of them (gm8player).
+//! A Windows user's folders, for games on systems that have none of them (IWannaOpen).
 //!
 //! Many games save in AppData. They find it with an environment variable, or from the temporary folder's name:
 //! `C:\Users\NAME\AppData\Local\Temp\gm_ttt_12345`. Elsewhere, games get names like these too, and the game's own

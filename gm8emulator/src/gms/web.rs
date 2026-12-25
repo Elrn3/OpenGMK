@@ -1,4 +1,4 @@
-//! What GameMaker: Studio games find when they look for the web (gm8player).
+//! What GameMaker: Studio games find when they look for the web (IWannaOpen).
 //!
 //! The app never goes online, so games see a computer that has no network: no pages are opened, and every request
 //! fails. A game hears of that in its HTTP event (Other 62) in the next frame.

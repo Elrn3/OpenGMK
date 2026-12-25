@@ -1,5 +1,5 @@
 //! GM8's pop-up boxes: show_message, show_message_ext, show_question, get_string and get_integer, which the "Display
-//! Message" and "If a question" actions use too (local change for the gm8player port; upstream OpenGMK has none of
+//! Message" and "If a question" actions use too (local change for the IWannaOpen port; upstream OpenGMK has none of
 //! them). GM8 shows them in a window of their own, and the game waits until the player closes it. Here a front end
 //! shows them (the Android app shows Android dialogs, see `set_handler`). Without one, as on the PC, they're logged and
 //! answered from GM8DEV_ANSWERS (see devtest.rs), or as if the player pressed the first button and kept any default
@@ -17,6 +17,10 @@ pub enum Dialog {
     Buttons { text: String, buttons: [Option<String>; 3] },
     /// show_question: Yes (button 1) and No (button 2)
     Question { text: String },
+    /// One of Windows' own boxes, which only programs in the small PC show (see pc.rs): up to three buttons with
+    /// Windows' words for them, which are in the player's language, by number: 1 is OK, 2 Cancel, 3 Abort, 4 Retry,
+    /// 5 Ignore, 6 Yes, 7 No, 10 Try Again and 11 Continue
+    MessageBox { text: String, buttons: [Option<u8>; 3] },
     /// get_string, or get_integer if `number`: a field holding `default` to begin with, and OK
     Input { text: String, default: String, number: bool },
 }

@@ -1,4 +1,4 @@
-//! GameMaker: Studio's random functions, where they differ from GameMaker 8's (gm8player).
+//! GameMaker: Studio's random functions, where they differ from GameMaker 8's (IWannaOpen).
 //!
 //! The generator itself is in gml/rand.rs (WELL512a). What each function takes from it was found by running a test
 //! game in the real runner (GameMaker: Studio 1.4.1804): random and random_range use one 32-bit value, irandom and

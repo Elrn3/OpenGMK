@@ -22,7 +22,7 @@ pub enum Scaling {
     Full,
 }
 
-/// gm8player: where in a window a picture is shown: left, top, width and height
+/// IWannaOpen: where in a window a picture is shown: left, top, width and height
 pub fn placement(window: (i32, i32), shown: (i32, i32), scaling: Scaling) -> (i32, i32, i32, i32) {
     let ((window_width, window_height), (shown_width, shown_height)) = (window, shown);
     match scaling {
@@ -209,7 +209,7 @@ pub struct VertexBuffer {
     points: Vec<Vertex>,
     lines: Vec<Vertex>,
     tris: Vec<Vertex>,
-    /// gm8player: a number for what's in it, given when it's drawn. From the second time on, the renderer draws from a
+    /// IWannaOpen: a number for what's in it, given when it's drawn. From the second time on, the renderer draws from a
     /// copy that it keeps in graphics memory (see opengl.rs).
     #[serde(skip)]
     number: Option<u64>,
@@ -219,7 +219,7 @@ pub struct Renderer(Box<dyn RendererTrait>);
 
 pub trait RendererTrait {
     fn as_any(&self) -> &dyn Any;
-    /// gm8player: what GameMaker 8.2's Direct3D extensions add
+    /// IWannaOpen: what GameMaker 8.2's Direct3D extensions add
     fn direct3d(&mut self) -> &mut dyn direct3d::Direct3d;
     fn direct3d_state(&self) -> &dyn direct3d::Direct3d;
     fn max_texture_size(&self) -> u32;
@@ -235,20 +235,20 @@ pub trait RendererTrait {
     fn duplicate_sprite(&mut self, atlas_ref: AtlasRef) -> Result<AtlasRef, String>;
     fn delete_sprite(&mut self, atlas_ref: AtlasRef);
 
-    /// gm8player: whether to cover pixels the way GameMaker: Studio does instead of GameMaker 8 (see opengl.rs)
+    /// IWannaOpen: whether to cover pixels the way GameMaker: Studio does instead of GameMaker 8 (see opengl.rs)
     fn set_studio(&mut self, studio: bool);
 
-    /// gm8player: compiles a GameMaker: Studio shader, already translated to GLSL 3.30 (see gms/shaders.rs).
+    /// IWannaOpen: compiles a GameMaker: Studio shader, already translated to GLSL 3.30 (see gms/shaders.rs).
     /// Returns its number for `set_shader`.
     fn create_shader(&mut self, vertex: &str, fragment: &str) -> Result<usize, String>;
-    /// gm8player: draws with a GameMaker: Studio shader from now on, or with OpenGMK's own again if None
+    /// IWannaOpen: draws with a GameMaker: Studio shader from now on, or with OpenGMK's own again if None
     fn set_shader(&mut self, shader: Option<usize>);
-    /// gm8player: the location of a uniform (or sampler) in a GameMaker: Studio shader, or -1 if it has none
+    /// IWannaOpen: the location of a uniform (or sampler) in a GameMaker: Studio shader, or -1 if it has none
     fn shader_uniform(&self, shader: usize, name: &str) -> i32;
-    /// gm8player: sets a uniform of the shader being drawn with. Values are fitted to the uniform's type: missing
+    /// IWannaOpen: sets a uniform of the shader being drawn with. Values are fitted to the uniform's type: missing
     /// components are zero, and extra ones are left out.
     fn set_shader_uniform(&mut self, location: i32, values: &[f32]);
-    /// gm8player: gives a sampler of the shader being drawn with a texture (texture_set_stage). The texture is
+    /// IWannaOpen: gives a sampler of the shader being drawn with a texture (texture_set_stage). The texture is
     /// sampled whole, so this suits surfaces, which have a texture of their own.
     fn set_shader_texture(&mut self, location: i32, texture: Option<AtlasRef>);
 
@@ -394,7 +394,7 @@ pub trait RendererTrait {
     fn set_colour_blending(&mut self, modulate: bool);
     fn get_blend_mode(&self) -> (BlendType, BlendType);
     fn set_blend_mode(&mut self, src: BlendType, dst: BlendType);
-    /// Which of red, green, blue and alpha drawing writes (gm8player)
+    /// Which of red, green, blue and alpha drawing writes (IWannaOpen)
     fn get_colour_mask(&self) -> [bool; 4];
     fn set_colour_mask(&mut self, mask: [bool; 4]);
     fn get_pixel_interpolation(&self) -> bool;
@@ -403,12 +403,12 @@ pub trait RendererTrait {
     fn set_texture_repeat(&mut self, repeat: bool);
 
     fn get_pixels(&self, x: i32, y: i32, w: i32, h: i32) -> Box<[u8]>;
-    /// gm8player: starts copying the finished frame, shrunk to at most this width, without waiting for the GPU
+    /// IWannaOpen: starts copying the finished frame, shrunk to at most this width, without waiting for the GPU
     fn start_snapshot(&mut self, max_width: u32);
-    /// gm8player: the last copy `start_snapshot` started, once: its size and RGBA pixels from the top down. A few
+    /// IWannaOpen: the last copy `start_snapshot` started, once: its size and RGBA pixels from the top down. A few
     /// frames later, it doesn't have to wait for the GPU either.
     fn take_snapshot(&mut self) -> Option<(u32, u32, Box<[u8]>)>;
-    /// gm8player: the graphics card and what's on it, for bug reports
+    /// IWannaOpen: the graphics card and what's on it, for bug reports
     fn describe(&self) -> String;
     fn stored_pixels(&self) -> Box<[u8]>;
     fn stored_zbuffer(&self) -> Box<[f32]>;
@@ -641,7 +641,7 @@ impl Renderer {
         })))
     }
 
-    /// gm8player: what GameMaker 8.2's Direct3D extensions add
+    /// IWannaOpen: what GameMaker 8.2's Direct3D extensions add
     pub fn direct3d(&mut self) -> &mut dyn direct3d::Direct3d {
         self.0.direct3d()
     }
@@ -677,7 +677,7 @@ impl Renderer {
         self.0.delete_sprite(atlas_ref)
     }
 
-    // gm8player: GameMaker: Studio shaders (see RendererTrait)
+    // IWannaOpen: GameMaker: Studio shaders (see RendererTrait)
 
     pub fn create_shader(&mut self, vertex: &str, fragment: &str) -> Result<usize, String> {
         self.0.create_shader(vertex, fragment)
@@ -846,7 +846,7 @@ impl Renderer {
         )
     }
 
-    /// gm8player: draws one character of a text. In GameMaker: Studio, a character placed right between pixels shows
+    /// IWannaOpen: draws one character of a text. In GameMaker: Studio, a character placed right between pixels shows
     /// its left and upper ones there, unlike most sprites (gmsref's draw8).
     pub fn draw_glyph(
         &mut self,
@@ -984,7 +984,7 @@ impl Renderer {
         self.0.draw_roundrect(x1, y1, x2, y2, 10.0, 10.0, c1, c2, alpha, outline)
     }
 
-    /// gm8player: a roundrect with corners of the given size, for GameMaker: Studio's draw_roundrect_ext
+    /// IWannaOpen: a roundrect with corners of the given size, for GameMaker: Studio's draw_roundrect_ext
     pub fn draw_roundrect_ext(
         &mut self,
         (x1, y1, x2, y2): (f64, f64, f64, f64),
@@ -1065,7 +1065,7 @@ impl Renderer {
         self.0.draw_buffers(atlas_ref, buf)
     }
 
-    /// gm8player: a sprite's width and height
+    /// IWannaOpen: a sprite's width and height
     pub fn sprite_size(&self, atlas_ref: AtlasRef) -> (i32, i32) {
         self.0.get_rect(atlas_ref).map_or((0, 0), |rect| (rect.w, rect.h))
     }
@@ -1086,17 +1086,17 @@ impl Renderer {
         self.0.get_pixels(x, y, w, h)
     }
 
-    /// gm8player: see `RendererTrait::start_snapshot`
+    /// IWannaOpen: see `RendererTrait::start_snapshot`
     pub fn start_snapshot(&mut self, max_width: u32) {
         self.0.start_snapshot(max_width)
     }
 
-    /// gm8player: see `RendererTrait::take_snapshot`
+    /// IWannaOpen: see `RendererTrait::take_snapshot`
     pub fn take_snapshot(&mut self) -> Option<(u32, u32, Box<[u8]>)> {
         self.0.take_snapshot()
     }
 
-    /// gm8player: see `RendererTrait::describe`
+    /// IWannaOpen: see `RendererTrait::describe`
     pub fn describe(&self) -> String {
         self.0.describe()
     }

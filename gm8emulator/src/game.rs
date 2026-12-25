@@ -78,7 +78,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// gm8player: where the game was last drawn in the window (left, top, width, height; all 0 until it is known), for the
+/// IWannaOpen: where the game was last drawn in the window (left, top, width, height; all 0 until it is known), for the
 /// touch controls to tell a finger on the game from one beside it (see `on_display`)
 static DISPLAY_RECT: [AtomicI32; 4] = [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)];
 
@@ -246,18 +246,18 @@ pub struct Game {
     pub encoding: &'static Encoding,
 
     pub esc_close_game: bool,
-    /// gm8player: the text of the game information, and whether F1 shows it
+    /// IWannaOpen: the text of the game information, and whether F1 shows it
     pub information: String,
     pub f1_help_menu: bool,
 
     pub play_type: PlayType,
     pub stored_events: VecDeque<replay::Event>,
 
-    /// gm8player: what runs a GameMaker: Studio game's code (see gms/vm.rs)
+    /// IWannaOpen: what runs a GameMaker: Studio game's code (see gms/vm.rs)
     pub gms: Option<Box<crate::gms::vm::Runner>>,
-    /// gm8player: what GameMaker 8.2's extensions keep (see gm82.rs)
+    /// IWannaOpen: what GameMaker 8.2's extensions keep (see gm82.rs)
     pub gm82: crate::gm82::State,
-    /// gm8player: whether the game was made with GameMaker 8.2. `gm_version` is 8.1 then.
+    /// IWannaOpen: whether the game was made with GameMaker 8.2. `gm_version` is 8.1 then.
     pub is_gm82: bool,
     pub frame_limiter: bool, // whether to limit FPS of gameplay by room_speed
     pub frame_limit_at: usize, // on which frame to start limiting FPS
@@ -388,7 +388,8 @@ impl Game {
         play_type: PlayType,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         crate::devtest::init_trace();
-        // gm8player: GM8 keeps instance values as they are (see instance.rs), until a GameMaker: Studio game says otherwise
+        // IWannaOpen: GM8 keeps instance values as they are (see instance.rs), until a GameMaker: Studio game says
+        // otherwise
         crate::instance::GMS_FLOATS.store(false, std::sync::atomic::Ordering::Relaxed);
         crate::devtest::dump_gml(&assets);
         crate::devtest::drop_events(&mut assets);
@@ -464,7 +465,7 @@ impl Game {
         };
         let room1_width = room1.width;
         let room1_height = room1.height;
-        // gm8player: a room without a speed runs at 30, or in GameMaker 8.2 at 1
+        // IWannaOpen: a room without a speed runs at 30, or in GameMaker 8.2 at 1
         let room_speed = |speed: u32| match speed as i32 {
             i32::MIN..=0 => if is_gm82 { 1 } else { 30 },
             _ => speed,
@@ -1337,7 +1338,7 @@ impl Game {
         let mut event_holders: [IndexMap<u32, Rc<RefCell<Vec<i32>>>>; 12] = Default::default();
         Self::fill_event_holders(&mut event_holders, &objects, false);
 
-        // Make list of objects with custom draw events. gm8player: only the Draw event itself counts (GM8 has no
+        // Make list of objects with custom draw events. IWannaOpen: only the Draw event itself counts (GM8 has no
         // others); an object with just GameMaker: Studio's Draw GUI event still draws its sprite.
         let custom_draw_objects =
             event_holders[ev::DRAW].get(&0).map(|x| x.borrow().iter().copied().collect()).unwrap_or_default();
@@ -1478,7 +1479,7 @@ impl Game {
             window_visible: true,
         };
 
-        // gm8player: a name in a Windows user's folder, which games look for their saves in (see user_folders.rs)
+        // IWannaOpen: a name in a Windows user's folder, which games look for their saves in (see user_folders.rs)
         let temp_name = user_folders::set(program_directory.as_ref(), &temp_directory);
         game.temp_directory = game.encode_str_maybe(&temp_name).unwrap().into_owned().into();
 
@@ -1554,7 +1555,7 @@ impl Game {
         }
 
         if gms {
-            // gm8player: GameMaker: Studio's pairs of objects that collide (gmsref/reference.txt). An object goes with
+            // IWannaOpen: GameMaker: Studio's pairs of objects that collide (gmsref/reference.txt). An object goes with
             // each object its collision events, its own or inherited, are for, and their children. A pair where both
             // objects have an event for the other belongs to the lower object, and runs both events; a pair where only
             // one has an event belongs to that one, even if it's the higher.
@@ -1656,7 +1657,7 @@ impl Game {
         }
     }
 
-    /// gm8player: how big the picture is that's drawn to. That's not always how big it's shown: rooms set both sizes,
+    /// IWannaOpen: how big the picture is that's drawn to. That's not always how big it's shown: rooms set both sizes,
     /// but games can change them one by one.
     pub fn back_buffer_size(&self) -> (u32, u32) {
         self.renderer.direct3d_state().framebuffer_size()
@@ -1852,7 +1853,7 @@ impl Game {
             }
         };
         // They go in after the new room's instances. GameMaker: Studio puts each before the others of its depth in its
-        // drawing order (gm8player, see instancelist.rs), so they're drawn first among instances of the same depth:
+        // drawing order (IWannaOpen, see instancelist.rs), so they're drawn first among instances of the same depth:
         // Morning Dew's save menu is drawn over the background of its title, which is persistent and of the same depth.
         let mut persistent_instances = Some(persistent_instances);
 
@@ -1960,7 +1961,7 @@ impl Game {
             // Let then next frame handle it
             Ok(())
         } else if self.gms.is_some() {
-            // gm8player: GameMaker: Studio draws a room for the first time after its first step
+            // IWannaOpen: GameMaker: Studio draws a room for the first time after its first step
             Ok(())
         } else {
             // Draw "frame 0", perform transition if applicable, and then return
@@ -2035,7 +2036,7 @@ impl Game {
         // Room end, game end events
         self.run_game_end_events()?;
 
-        // gm8player: GameMaker: Studio stops every sound when the game restarts. Games count on it: Crimson Needle 3
+        // IWannaOpen: GameMaker: Studio stops every sound when the game restarts. Games count on it: Crimson Needle 3
         // forgets the song it was playing (its Game Start event resets its globals) and starts the title music again,
         // so with the old songs left playing, each F2 added one more on top.
         if let Some(runner) = self.gms.as_mut() {
@@ -2075,7 +2076,7 @@ impl Game {
         Ok(Default::default())
     }
 
-    /// gm8player: runs one of the frame's events. In GameMaker: Studio, only instances that are already there when
+    /// IWannaOpen: runs one of the frame's events. In GameMaker: Studio, only instances that are already there when
     /// it begins run it (see instancelist.rs).
     pub fn gms_phase(&mut self, run: fn(&mut Self) -> gml::Result<()>) -> gml::Result<()> {
         let previous = self.room.instance_list.gms_begin_phase();
@@ -2084,7 +2085,7 @@ impl Game {
         result
     }
 
-    /// gm8player: GameMaker: Studio moves sprite animations on at the start of each frame, before the begin step,
+    /// IWannaOpen: GameMaker: Studio moves sprite animations on at the start of each frame, before the begin step,
     /// object by object. As an animation goes past its last frame, or before its first when going backwards, the
     /// instance's Animation End event runs.
     fn gms_animate(&mut self) -> gml::Result<()> {
@@ -2114,7 +2115,7 @@ impl Game {
         Ok(())
     }
 
-    /// gm8player: shows the game information, if there is any. Only the text: the window it has in GM8 is the app's.
+    /// IWannaOpen: shows the game information, if there is any. Only the text: the window it has in GM8 is the app's.
     pub fn show_information(&mut self) {
         if !self.information.is_empty() {
             self.ask(dialogs::Dialog::Message { text: self.information.clone() });
@@ -2123,7 +2124,7 @@ impl Game {
 
     /// Runs a frame loop and draws the screen. Exits immediately, without waiting for any FPS limitation.
     pub fn frame(&mut self) -> gml::Result<()> {
-        // gm8player: GameMaker: Studio's audio fades (see gms/kernel.rs) and answers to web requests (see gms/web.rs)
+        // IWannaOpen: GameMaker: Studio's audio fades (see gms/kernel.rs) and answers to web requests (see gms/web.rs)
         if self.gms.is_some() {
             self.gms_frame();
             self.gms_web_events()?;
@@ -2140,7 +2141,7 @@ impl Game {
             self.show_information();
         }
 
-        // gm8player: GameMaker: Studio moves sprite animations on first
+        // IWannaOpen: GameMaker: Studio moves sprite animations on first
         if self.gms.is_some() {
             self.gms_phase(Self::gms_animate)?;
             if self.scene_change.is_some() {
@@ -2153,7 +2154,7 @@ impl Game {
         while let Some(instance) = iter.next(&self.room.instance_list).map(|x| self.room.instance_list.get(x)) {
             instance.xprevious.set(instance.x.get());
             instance.yprevious.set(instance.y.get());
-            // gm8player: in GameMaker: Studio, the position can stay outside of 0 to 1 (see gms_follow_path)
+            // IWannaOpen: in GameMaker: Studio, the position can stay outside of 0 to 1 (see gms_follow_path)
             let position = instance.path_position.get();
             let previous = if self.gms.is_some() { position } else { position.clamp(0.into(), 1.into()) };
             instance.path_positionprevious.set(previous);
@@ -2258,7 +2259,7 @@ impl Game {
             return Ok(());
         }
 
-        // gm8player: GameMaker: Studio's instances leave or move in its lists before the step and the drawing (see
+        // IWannaOpen: GameMaker: Studio's instances leave or move in its lists before the step and the drawing (see
         // instancelist.rs)
         self.room.instance_list.gms_process();
 
@@ -2271,7 +2272,7 @@ impl Game {
         // Movement: apply friction, gravity, and hspeed/vspeed
         self.process_speeds();
         if self.gms.is_some() {
-            // gm8player: GameMaker: Studio moves the oldest instances first
+            // IWannaOpen: GameMaker: Studio moves the oldest instances first
             for handle in self.room.instance_list.draw_order_backwards() {
                 if self.room.instance_list.get(handle).is_active() && self.apply_speeds(handle) {
                     // Path end event
@@ -2373,7 +2374,7 @@ impl Game {
                         self.input.button_release(vk, true);
                     }
                 }
-                // gm8player: what a GameMaker: Studio game's keyboard_key_press and keyboard_key_release did in the
+                // IWannaOpen: what a GameMaker: Studio game's keyboard_key_press and keyboard_key_release did in the
                 // last frame (see gms/kernel.rs)
                 if let Some(runner) = self.gms.as_mut() {
                     for (press, vk) in std::mem::take(&mut runner.state.key_messages) {
@@ -2384,7 +2385,7 @@ impl Game {
                         }
                     }
                 }
-                // gm8player: input goes through `apply_input`, so that it can be recorded for bug reports. One being
+                // IWannaOpen: input goes through `apply_input`, so that it can be recorded for bug reports. One being
                 // played back brings what the player did then instead (see report.rs).
                 let mut close = false;
                 let mut inputs = Vec::new();
@@ -2432,13 +2433,13 @@ impl Game {
             },
             _ => (),
         }
-        // gm8player: tell the touch controls where the game is drawn (see `on_display`)
+        // IWannaOpen: tell the touch controls where the game is drawn (see `on_display`)
         if let Some(rect) = self.display_rect() {
             set_display_rect(rect);
         }
     }
 
-    /// gm8player: something the player did, from the window, a test's script or a bug report being played back
+    /// IWannaOpen: something the player did, from the window, a test's script or a bug report being played back
     fn apply_input(&mut self, input: report::Input) {
         match input {
             report::Input::KeyDown(vk) => {
@@ -2604,7 +2605,7 @@ impl Game {
 
     // Plays the game normally
     pub fn run(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        // gm8player: what the player does is recorded for bug reports, and one is saved if the game stops with an
+        // IWannaOpen: what the player does is recorded for bug reports, and one is saved if the game stops with an
         // error (see report.rs)
         let start = report::Start { clock: self.clock.as_nanos(), zone: 0, seed: self.rand.seed() };
         if let Some(start) = report::begin_run(start) {
@@ -2885,7 +2886,7 @@ impl Game {
             .expect("ffmpeg recorder should close");
     }
 
-    /// gm8player: the window's size. It isn't the one the game sees while a bug report from a phone is played back.
+    /// IWannaOpen: the window's size. It isn't the one the game sees while a bug report from a phone is played back.
     pub fn window_size(&self) -> (u32, u32) {
         if report::from_elsewhere() { (self.unscaled_width, self.unscaled_height) } else { self.window_inner_size }
     }
@@ -2951,22 +2952,22 @@ impl Game {
     }
 
     // Checks for collision between two instances
-    /// gm8player: whether a GameMaker: Studio sprite's mask is precise. Other masks collide with their bounding box.
+    /// IWannaOpen: whether a GameMaker: Studio sprite's mask is precise. Other masks collide with their bounding box.
     fn gms_precise(&self, sprite_index: i32) -> bool {
         self.gms.as_ref().map_or(false, |r| {
             usize::try_from(sprite_index).ok().and_then(|i| r.state.precise_sprites.get(i)).copied().unwrap_or(false)
         })
     }
 
-    /// gm8player: the sprite an instance collides with
+    /// IWannaOpen: the sprite an instance collides with
     fn mask_sprite(&self, inst: &Instance) -> Option<(i32, &asset::Sprite)> {
         let index = if inst.mask_index.get() < 0 { inst.sprite_index.get() } else { inst.mask_index.get() };
         self.assets.sprites.get_asset(index).map(|s| (index, s.as_ref()))
     }
 
-    /// gm8player: whether an instance's precise mask covers a point, in GameMaker: Studio. The point is rounded to whole
-    /// pixels, halves to even, then turned into the mask's own pixels by the instance's 32-bit angle and its scale.
-    /// Fitted to every grid of points the real runner tested in gmsref/reference.txt.
+    /// IWannaOpen: whether an instance's precise mask covers a point, in GameMaker: Studio. The point is rounded to
+    /// whole pixels, halves to even, then turned into the mask's own pixels by the instance's 32-bit angle and its
+    /// scale. Fitted to every grid of points the real runner tested in gmsref/reference.txt.
     fn gms_mask_hit(inst: &Instance, sprite: &asset::Sprite, px: f64, py: f64) -> bool {
         let Some(collider) = GmsMask::collider(inst, sprite) else { return false };
         let round = GmsMask::round;
@@ -2987,7 +2988,7 @@ impl Game {
         collider.data.get(ly as usize * collider.width as usize + lx as usize).copied().unwrap_or(false)
     }
 
-    /// gm8player: GameMaker: Studio's collision between two instances: their bounding boxes overlap, and if one of the
+    /// IWannaOpen: GameMaker: Studio's collision between two instances: their bounding boxes overlap, and if one of the
     /// masks is precise, both masks cover a pixel that is in both boxes
     fn gms_check_collision(&self, i1: usize, i2: usize) -> bool {
         let (inst1, inst2) = (self.room.instance_list.get(i1), self.room.instance_list.get(i2));
@@ -3017,8 +3018,8 @@ impl Game {
         (top..=bottom).any(|y| (left..=right).any(|x| mask1.covers(x, y) && mask2.covers(x, y)))
     }
 
-    /// gm8player: GameMaker: Studio's collision with a point: in the bounding box (so 79.5 is in a box whose right edge
-    /// is 79), and with `precise`, on a precise mask
+    /// IWannaOpen: GameMaker: Studio's collision with a point: in the bounding box (so 79.5 is in a box whose right
+    /// edge is 79), and with `precise`, on a precise mask
     fn gms_check_collision_point(&self, inst: usize, x: f64, y: f64, precise: bool) -> bool {
         let inst = self.room.instance_list.get(inst);
         let Some((index, sprite)) = self.mask_sprite(inst) else { return false };
@@ -3030,7 +3031,7 @@ impl Game {
         inside && (!precise || !self.gms_precise(index) || Self::gms_mask_hit(inst, sprite, x, y))
     }
 
-    /// gm8player: GameMaker: Studio's collision with a rectangle (left, top, right, bottom): it covers the points from
+    /// IWannaOpen: GameMaker: Studio's collision with a rectangle (left, top, right, bottom): it covers the points from
     /// its left to its right edge as collision_point takes them, and for a precise mask, the pixels from its corners
     /// rounded halves to even
     pub fn gms_check_collision_rectangle(&self, inst: usize, rect: (f64, f64, f64, f64), precise: bool) -> bool {
@@ -3053,8 +3054,8 @@ impl Game {
         (y0..=y1).any(|y| (x0..=x1).any(|x| Self::gms_mask_hit(inst, sprite, x as f64, y as f64)))
     }
 
-    /// gm8player: an instance scaled to nothing never collides in GameMaker 8.2. (Before that, the runner tried to divide
-    /// by the scale and skipped the rest of the frame.)
+    /// IWannaOpen: an instance scaled to nothing never collides in GameMaker 8.2. (Before that, the runner tried to
+    /// divide by the scale and skipped the rest of the frame.)
     fn never_collides(&self, instance: &Instance) -> bool {
         self.is_gm82 && instance.image_xscale.get() * instance.image_yscale.get() == Real::from(0.0)
     }
@@ -3679,7 +3680,7 @@ fn describe_wav(data: &[u8]) -> String {
     format!("no fmt chunk, chunks {:?}", chunks)
 }
 
-/// gm8player: an instance's mask when GameMaker: Studio checks two instances against each other pixel by pixel. The
+/// IWannaOpen: an instance's mask when GameMaker: Studio checks two instances against each other pixel by pixel. The
 /// instance's position is rounded to whole pixels, halves to even, and a mask that isn't precise is all of the sprite's
 /// box, turned and scaled with the instance. Fitted to the 7650 pairs the real runner tested in gmsref/reference.txt
 /// (group mask9).

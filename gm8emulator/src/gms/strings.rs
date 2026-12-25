@@ -1,4 +1,4 @@
-//! GameMaker: Studio's string functions, where they differ from GameMaker 8's (gm8player).
+//! GameMaker: Studio's string functions, where they differ from GameMaker 8's (IWannaOpen).
 //!
 //! GameMaker: Studio's strings are UTF-8, and its string functions count characters, not bytes. But the real runner
 //! reads UTF-8 its own way (see `char_len`), so these read it that way too, rather than as Rust does. Each was checked

@@ -3,6 +3,6 @@ name = "gmsref"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-2.0-only"
-description = "Builds the GameMaker: Studio 1.4 reference test game, to compare gm8player's runner with the real one"
+description = "Builds the GameMaker: Studio 1.4 reference test game, to compare IWannaOpen's runner with the real one"
 
 [dependencies]

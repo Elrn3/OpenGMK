@@ -1,4 +1,4 @@
-//! gm8player: what GameMaker 8.2's Direct3D extensions can do that GameMaker 8 can't (see gm82/dx.rs).
+//! IWannaOpen: what GameMaker 8.2's Direct3D extensions can do that GameMaker 8 can't (see gm82/dx.rs).
 //!
 //! GameMaker 8 draws with Direct3D, and the extensions change the states of its device or draw with it themselves. The
 //! numbers used here (D3DCMPFUNC and so on) are Direct3D's.

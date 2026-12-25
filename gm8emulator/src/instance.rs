@@ -20,7 +20,7 @@ const BBOX_DEFAULT: i32 = -100000;
 // representation (see `mappings.rs`).
 const PI: f64 = 3.1415926535897932380;
 
-/// gm8player: set while a GameMaker: Studio game runs. Its runner keeps an instance's position, motion, image values
+/// IWannaOpen: set while a GameMaker: Studio game runs. Its runner keeps an instance's position, motion, image values
 /// and depth as 32-bit floats, and works its motion out in them (gmsref/reference.txt). It also cuts the fraction off a
 /// number a function needs whole, where GM8 rounds it (see `Value::int_arg`).
 pub static GMS_FLOATS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -30,7 +30,7 @@ pub fn gms_floats() -> bool {
     GMS_FLOATS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// gm8player: a value as an instance keeps it: as it is in GM8, and rounded to a 32-bit float in GameMaker: Studio
+/// IWannaOpen: a value as an instance keeps it: as it is in GM8, and rounded to a 32-bit float in GameMaker: Studio
 #[inline(always)]
 pub fn stored(value: Real) -> Real {
     if gms_floats() {
@@ -40,7 +40,7 @@ pub fn stored(value: Real) -> Real {
     }
 }
 
-/// gm8player: one of an instance's built-in values (see `stored`)
+/// IWannaOpen: one of an instance's built-in values (see `stored`)
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RealCell(Cell<Real>);
@@ -61,12 +61,12 @@ impl RealCell {
     }
 }
 
-/// gm8player: GameMaker: Studio's angle in radians, as a 32-bit float
+/// IWannaOpen: GameMaker: Studio's angle in radians, as a 32-bit float
 pub fn gms_radians(degrees: Real) -> f32 {
     (degrees.into_inner() * std::f32::consts::PI as f64 / 180.0) as f32
 }
 
-/// gm8player: the 32-bit cosine and sine of a 32-bit angle, worked out in 64 bits so that every platform gets the same
+/// IWannaOpen: the 32-bit cosine and sine of a 32-bit angle, worked out in 64 bits so that every platform gets the same
 pub fn cos32(r: f32) -> f32 {
     (r as f64).cos() as f32
 }
@@ -75,7 +75,7 @@ pub fn sin32(r: f32) -> f32 {
     (r as f64).sin() as f32
 }
 
-/// gm8player: GameMaker: Studio's direction from 0 to 360: made a 32-bit float, then 360 taken off or added until it
+/// IWannaOpen: GameMaker: Studio's direction from 0 to 360: made a 32-bit float, then 360 taken off or added until it
 /// is (it gives +0 for both 360 and -360)
 pub fn gms_direction(direction: Real) -> Real {
     let mut d = direction.into_inner() as f32;
@@ -92,7 +92,7 @@ pub fn gms_direction(direction: Real) -> Real {
     Real::from(d as f64)
 }
 
-/// gm8player: GameMaker: Studio's lengthdir: 32-bit, and a result within 0.0001 of a whole number is taken as that
+/// IWannaOpen: GameMaker: Studio's lengthdir: 32-bit, and a result within 0.0001 of a whole number is taken as that
 /// number, keeping its sign (so a tiny negative one is -0)
 /// Unlike instances' directions, its angle comes from 64-bit pi before it's made 32-bit.
 pub fn gms_lengthdir(length: Real, direction: Real, cos: bool) -> Real {
@@ -102,7 +102,7 @@ pub fn gms_lengthdir(length: Real, direction: Real, cos: bool) -> Real {
     Real::from(if (v - v.round()).abs() < 0.0001 { v.round() } else { v } as f64)
 }
 
-/// gm8player: GameMaker: Studio's speeds from a direction: like lengthdir, but a result near 0 is +0
+/// IWannaOpen: GameMaker: Studio's speeds from a direction: like lengthdir, but a result near 0 is +0
 fn gms_snap(v: f32) -> f32 {
     let whole = (v as f64 + 0.5).floor() as f32;
     if (v - whole).abs() < 0.0001 { whole } else { v }
@@ -168,17 +168,17 @@ pub struct Instance {
     pub bbox_is_stale: Cell<bool>,
 
     pub fields: RefCell<NumberMap<usize, Field>>,
-    /// gm8player: the variables of a GameMaker: Studio game (see gms/vm.rs). Not saved in savestates.
+    /// IWannaOpen: the variables of a GameMaker: Studio game (see gms/vm.rs). Not saved in savestates.
     #[serde(skip)]
     pub gms_vars: RefCell<NumberMap<u32, crate::gms::vm::Var>>,
-    /// gm8player: when this instance joined its object's list in a GameMaker: Studio game (see instancelist.rs)
+    /// IWannaOpen: when this instance joined its object's list in a GameMaker: Studio game (see instancelist.rs)
     #[serde(skip)]
     pub gms_serial: Cell<u64>,
-    /// gm8player: the depth this instance was put into the drawing order with in a GameMaker: Studio game. A change of
+    /// IWannaOpen: the depth this instance was put into the drawing order with in a GameMaker: Studio game. A change of
     /// `depth` only counts there later (see instancelist.rs)
     #[serde(skip)]
     pub gms_placed_depth: Cell<Real>,
-    /// gm8player: whether this instance was outside the room when last looked at, in a GameMaker: Studio game, whose
+    /// IWannaOpen: whether this instance was outside the room when last looked at, in a GameMaker: Studio game, whose
     /// outside room event only runs as it goes out (see game/events.rs)
     #[serde(skip)]
     pub gms_outside: Cell<bool>,
@@ -351,8 +351,8 @@ impl Instance {
     // Sets hspeed and vspeed based on direction and speed
     fn update_hvspeed(&self) {
         if gms_floats() {
-            // gm8player: GameMaker: Studio works these out in 32-bit floats, taking ones within 0.0001 of a whole number
-            // as that number (and ones near 0 as +0)
+            // IWannaOpen: GameMaker: Studio works these out in 32-bit floats, taking ones within 0.0001 of a whole
+            // number as that number (and ones near 0 as +0)
             let r = gms_radians(self.direction.get());
             let speed = self.speed.get().into_inner() as f32;
             self.hspeed.set(Real::from(gms_snap(cos32(r) * speed) as f64));
@@ -381,7 +381,7 @@ impl Instance {
     // Sets direction and speed based on hspeed and vspeed
     fn update_speed_direction(&self) {
         if gms_floats() {
-            // gm8player: as GameMaker: Studio works them out, with no rounding to whole degrees
+            // IWannaOpen: as GameMaker: Studio works them out, with no rounding to whole degrees
             let (h, v) = (self.hspeed.get().into_inner(), self.vspeed.get().into_inner());
             let speed = ((h * h + v * v) as f32).sqrt();
             let mut direction = (0.0 - v).atan2(h) as f32 as f64 * 180.0 / std::f32::consts::PI as f64;
@@ -397,7 +397,7 @@ impl Instance {
         self.speed.set((self.hspeed.get() * self.hspeed.get() + self.vspeed.get() * self.vspeed.get()).sqrt());
     }
 
-    /// gm8player: GameMaker: Studio's bounding box: left, right, top, bottom. Fitted to all 587 boxes and 432 edge
+    /// IWannaOpen: GameMaker: Studio's bounding box: left, right, top, bottom. Fitted to all 587 boxes and 432 edge
     /// collisions the real runner gave in gmsref/reference.txt. The mask's edges are placed from the 32-bit position
     /// and scale, rounded to whole pixels halves to even; a rotated mask's corners are turned by the 32-bit cosine and
     /// sine of the angle, and the box rounded the same way.
@@ -510,7 +510,7 @@ impl Instance {
                 self.bbox_bottom
                     .set(top_left_y.max(top_right_y.max(bottom_left_y.max(bottom_right_y))).round().to_i32());
             } else if gms_floats() {
-                // gm8player: in GameMaker: Studio, an instance without a mask has a box of one point, where it is,
+                // IWannaOpen: in GameMaker: Studio, an instance without a mask has a box of one point, where it is,
                 // rounded as the edges of boxes are (gmsref/reference.txt)
                 fn round(v: f64) -> i32 {
                     let r = if (v - v.trunc()).abs() == 0.5 { 2.0 * (v / 2.0).round() } else { v.round() };

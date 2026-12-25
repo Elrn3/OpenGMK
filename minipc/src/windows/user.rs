@@ -5,7 +5,7 @@
 
 use super::{
     error, functions,
-    host::{Input, Question},
+    host::{Buttons, Input, Question},
     threads::MILLISECOND,
     Pc, Reply,
 };
@@ -707,25 +707,23 @@ impl Pc {
     }
 
     fn message_box(&mut self, text: String, title: String, kind: u32) -> u32 {
-        const OK: (u32, &str) = (1, "OK");
-        const CANCEL: (u32, &str) = (2, "キャンセル");
-        const RETRY: (u32, &str) = (4, "再試行(R)");
-        let buttons: &[(u32, &str)] = match kind & 0xf {
-            1 => &[OK, CANCEL],
-            2 => &[(3, "中止(A)"), RETRY, (5, "無視(I)")],
-            3 => &[(6, "はい(Y)"), (7, "いいえ(N)"), CANCEL],
-            4 => &[(6, "はい(Y)"), (7, "いいえ(N)")],
-            5 => &[RETRY, CANCEL],
-            6 => &[CANCEL, (10, "再実行(T)"), (11, "続行(C)")],
-            _ => &[OK],
+        const CANCEL: u8 = 2;
+        // By their numbers (see `Buttons::Windows`)
+        let buttons: &[u8] = match kind & 0xf {
+            1 => &[1, CANCEL],
+            2 => &[3, 4, 5],
+            3 => &[6, 7, CANCEL],
+            4 => &[6, 7],
+            5 => &[4, CANCEL],
+            6 => &[CANCEL, 10, 11],
+            _ => &[1],
         };
-        let names = buttons.iter().map(|button| button.1.to_string()).collect();
         self.log_text(&format!("message box: {}: {}", title, text));
-        let answer = self.ask(Question { title, text, buttons: names, input: None });
+        let answer = self.ask(Question { title, text, buttons: Buttons::Windows(buttons), input: None });
         // Closing it is the same as its cancel button. Without that, it's the last one.
-        let closed = buttons.iter().find(|button| button.0 == 2).or(buttons.last());
+        let closed = buttons.iter().find(|&&button| button == CANCEL).or(buttons.last());
         let chosen = answer.button.and_then(|n| buttons.get(n)).or(closed);
-        chosen.map_or(1, |button| button.0)
+        chosen.map_or(1, |&button| button.into())
     }
 
     /// Makes a dialog and its controls from a template in the program
@@ -864,7 +862,7 @@ impl Pc {
         let input = input.map(|window| window.title.clone());
         let names = buttons.iter().map(|button| button.2.clone()).collect();
         self.log_text(&format!("dialog: {}: {}", title, text));
-        let answer = self.ask(Question { title, text, buttons: names, input });
+        let answer = self.ask(Question { title, text, buttons: Buttons::Named(names), input });
         if let Some(window) = field.and_then(|field| self.user.window(field)) {
             window.title = answer.input;
         }

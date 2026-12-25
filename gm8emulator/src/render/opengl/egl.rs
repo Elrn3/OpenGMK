@@ -1,4 +1,4 @@
-//! EGL / OpenGL ES 3 context for Android (gm8player addition).
+//! EGL / OpenGL ES 3 context for Android (IWannaOpen addition).
 //!
 //! The Android app owns the window (a `SurfaceView`); ramen's Android backend tells us which `ANativeWindow` to draw
 //! into. That surface can disappear at any time (for example when the app goes to the background) and come back

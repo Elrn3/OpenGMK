@@ -1,4 +1,4 @@
-//! Bug reports (local change for the gm8player port, not upstream): everything needed to find out later why a game
+//! Bug reports (local change for the IWannaOpen port, not upstream): everything needed to find out later why a game
 //! went wrong, saved while it's being played.
 //!
 //! Bugs that only show after a long time, or in some special state, are hard to see a second time. So while a game is
@@ -1605,7 +1605,7 @@ mod tests {
 
     #[test]
     fn saves_are_the_files_changed_after_the_game_was_unpacked() {
-        let dir = std::env::temp_dir().join(format!("gm8player_report_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("iwannaopen_report_{}", std::process::id()));
         fs::create_dir_all(dir.join("Data")).unwrap();
         fs::create_dir_all(dir.join("Empty")).unwrap();
         fs::write(dir.join("game.exe"), b"exe").unwrap();

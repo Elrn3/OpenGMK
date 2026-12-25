@@ -155,8 +155,8 @@ impl Value {
         }
     }
 
-    /// gm8player: the value as a whole number, for a function that needs one: rounded in GM8, but with the fraction cut
-    /// off in GameMaker: Studio, whose runner does that to a function's arguments (but rounds a number put in an
+    /// IWannaOpen: the value as a whole number, for a function that needs one: rounded in GM8, but with the fraction
+    /// cut off in GameMaker: Studio, whose runner does that to a function's arguments (but rounds a number put in an
     /// alarm). So there ds_list_find_value(list, 1.5) is the second value, and instance_find(object, -0.6) the first
     /// instance (gmsref/reference.txt).
     pub fn int_arg(&self) -> i32 {
@@ -563,7 +563,7 @@ impl Default for Value {
     }
 }
 
-/// gm8player: GameMaker: Studio's string() of a number. A whole number in the 64-bit integer range is written as that
+/// IWannaOpen: GameMaker: Studio's string() of a number. A whole number in the 64-bit integer range is written as that
 /// integer (so -0 is "0"); any other number with 2 decimals (see `gms_fixed`). All 312 numbers the real runner wrote
 /// in gmsref/reference.txt come out the same.
 pub fn gms_real_string(value: f64) -> String {
@@ -574,7 +574,7 @@ pub fn gms_real_string(value: f64) -> String {
     }
 }
 
-/// gm8player: `value` with `decimals` decimals, as GameMaker: Studio's C library writes it: the number's first 17
+/// IWannaOpen: `value` with `decimals` decimals, as GameMaker: Studio's C library writes it: the number's first 17
 /// significant digits (then zeros), rounded half up at the last decimal, keeping the minus sign of a negative number
 /// that rounds to 0 ("-0.00").
 pub fn gms_fixed(value: f64, decimals: usize) -> String {

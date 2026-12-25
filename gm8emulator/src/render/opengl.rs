@@ -152,7 +152,7 @@ struct RenderState {
     blend_mode: (BlendType, BlendType),
     write_depth: bool,
     culling: bool,
-    /// Which of red, green, blue and alpha drawing writes (gm8player, for GameMaker: Studio's
+    /// Which of red, green, blue and alpha drawing writes (IWannaOpen, for GameMaker: Studio's
     /// draw_set_colour_write_enable). Clears and showing the frame write all four, as in Direct3D.
     colour_mask: [bool; 4],
 }
@@ -177,7 +177,7 @@ impl Default for RenderState {
             view_matrix: identity_matrix.clone(),
             proj_matrix: identity_matrix.clone(),
             depth_test: false.into(),
-            // gm8player: Direct3D (and OpenGL) start with writing depths. With `false` here, a game's first
+            // IWannaOpen: Direct3D (and OpenGL) start with writing depths. With `false` here, a game's first
             // d3d_set_zwriteenable(false) did nothing.
             write_depth: true,
             culling: false,
@@ -229,7 +229,7 @@ impl RenderState {
 }
 
 
-/// gm8player: how far everything is moved right and down in GameMaker: Studio games, in pixels.
+/// IWannaOpen: how far everything is moved right and down in GameMaker: Studio games, in pixels.
 ///
 /// Studio takes Direct3D 9's half pixel out by itself, so its coordinates are already like OpenGL's: a sprite covers
 /// the pixels whose middles are inside it, however it's turned (gmsref's draw8). What's left is an edge right on
@@ -240,11 +240,12 @@ impl RenderState {
 /// it out again for texture coordinates.
 const STUDIO_NUDGE: (f64, f64) = (-2.0 / 256.0, -1.0 / 256.0);
 
-/// gm8player: how much further than STUDIO_NUDGE lines and points are moved. Theirs is as far left as up, so that a line
-/// at 45 degrees right between pixels stays there.
+/// IWannaOpen: how much further than STUDIO_NUDGE lines and points are moved. Theirs is as far left as up, so that a
+/// line at 45 degrees right between pixels stays there.
 const STUDIO_LINE_NUDGE: (f64, f64) = (1.0 / 256.0, 0.0);
 
-/// gm8player: adds vertices to the queue. GameMaker: Studio keeps their alphas in 8 bits, in Direct3D's vertex colours.
+/// IWannaOpen: adds vertices to the queue. GameMaker: Studio keeps their alphas in 8 bits, in Direct3D's vertex
+/// colours.
 fn queue_vertices(queue: &mut Vec<Vertex>, vertices: &[Vertex], studio: bool) {
     let start = queue.len();
     queue.extend_from_slice(vertices);
@@ -263,7 +264,7 @@ fn mark_untextured(vertices: &mut [Vertex]) {
     }
 }
 
-/// gm8player: a model's vertices in graphics memory. Sending them anew for every drawing took a third of the time in a
+/// IWannaOpen: a model's vertices in graphics memory. Sending them anew for every drawing took a third of the time in a
 /// game with large 3D scenes on a phone.
 struct ModelCopy {
     array: GLuint,
@@ -297,7 +298,7 @@ unsafe fn set_vertex_format(gl: &gl::Gl) {
     }
 }
 
-/// gm8player: a GameMaker: Studio shader compiled for this renderer (see gms/shaders.rs)
+/// IWannaOpen: a GameMaker: Studio shader compiled for this renderer (see gms/shaders.rs)
 struct CustomShader {
     program: GLuint,
     /// Each active uniform's type and array size, by location
@@ -315,12 +316,12 @@ pub struct RendererImpl {
     /// What's drawn only once, and how that's laid out
     vertex_array: GLuint,
     vertex_buffer: GLuint,
-    /// gm8player: another version of `program` for plain 2D drawing, and the program that's in use now
+    /// IWannaOpen: another version of `program` for plain 2D drawing, and the program that's in use now
     plain_program: GLuint,
     current_program: Cell<GLuint>,
-    /// gm8player: models' vertices, by the numbers of their `VertexBuffer`s
+    /// IWannaOpen: models' vertices, by the numbers of their `VertexBuffer`s
     model_copies: HashMap<u64, ModelCopy>,
-    /// gm8player: how many times the picture was shown
+    /// IWannaOpen: how many times the picture was shown
     frames: u32,
     atlas_packers: Vec<DensePacker>,
     texture_ids: Vec<Option<GLuint>>,
@@ -358,30 +359,30 @@ pub struct RendererImpl {
     /// GL_INVALID_FRAMEBUFFER_OPERATION for it.
     viewport: [GLint; 4],
 
-    /// gm8player: OpenGMK's own shader program, and GameMaker: Studio's shaders (see gms/shaders.rs) with the one
+    /// IWannaOpen: OpenGMK's own shader program, and GameMaker: Studio's shaders (see gms/shaders.rs) with the one
     /// being drawn with, if any
     program: GLuint,
     custom_shaders: Vec<CustomShader>,
     custom_shader: Option<usize>,
 
-    /// gm8player: whether to draw the way GameMaker: Studio does (see STUDIO_NUDGE) instead of GameMaker 8
+    /// IWannaOpen: whether to draw the way GameMaker: Studio does (see STUDIO_NUDGE) instead of GameMaker 8
     studio: bool,
-    /// gm8player: whether the matrix the GPU has now is the one for lines and points (see STUDIO_LINE_NUDGE)
+    /// IWannaOpen: whether the matrix the GPU has now is the one for lines and points (see STUDIO_LINE_NUDGE)
     line_matrix: bool,
-    /// gm8player: the small copy of a finished frame that `start_snapshot` makes
+    /// IWannaOpen: the small copy of a finished frame that `start_snapshot` makes
     snapshot: Option<Snapshot>,
 
-    /// gm8player: what GameMaker 8.2's Direct3D extensions add, if the game has one
+    /// IWannaOpen: what GameMaker 8.2's Direct3D extensions add, if the game has one
     direct3d: Option<Box<direct3d::State>>,
     /// The picture's size on the window, if it isn't the framebuffer's
     region: Option<(u32, u32)>,
-    /// gm8player: the surface being drawn to, or None for the framebuffer
+    /// IWannaOpen: the surface being drawn to, or None for the framebuffer
     target: Option<AtlasRef>,
-    /// gm8player: whether the viewport has changed since the matrix was made, which has its size in it
+    /// IWannaOpen: whether the viewport has changed since the matrix was made, which has its size in it
     matrix_outdated: bool,
 }
 
-/// gm8player: a small copy of a finished frame, on its way from the GPU to memory (see `RendererImpl::start_snapshot`)
+/// IWannaOpen: a small copy of a finished frame, on its way from the GPU to memory (see `RendererImpl::start_snapshot`)
 struct Snapshot {
     texture: GLuint,
     fbo: GLuint,
@@ -414,7 +415,7 @@ pub(crate) unsafe fn shader_info_log(gl: &gl::Gl, name: &str, id: GLuint) -> Str
     )
 }
 
-/// gm8player: compiles a program that isn't OpenGMK's own
+/// IWannaOpen: compiles a program that isn't OpenGMK's own
 unsafe fn build_program(gl: &gl::Gl, vertex: &str, fragment: &str) -> Result<GLuint, String> {
     let compile = |kind: GLenum, name: &str, source: &str| -> Result<GLuint, String> {
         let shader = gl.CreateShader(kind);
@@ -527,7 +528,7 @@ impl VertexBuffer {
         }
     }
 
-    /// gm8player: makes the vertices use the texture at this place in its atlas
+    /// IWannaOpen: makes the vertices use the texture at this place in its atlas
     fn set_atlas(&mut self, xywh: [f32; 4]) {
         for vertices in [&mut self.points, &mut self.lines, &mut self.tris] {
             // They always share one
@@ -650,7 +651,7 @@ impl ShapeBuilder {
 
 impl RendererImpl {
     /// Lets the next GL calls write all four channels whatever drawing's colour mask is, for clears and for showing
-    /// the frame (gm8player). `restore_colour_mask` puts drawing's back.
+    /// the frame (IWannaOpen). `restore_colour_mask` puts drawing's back.
     fn unmask_colour(&self) {
         if self.queue_render_state.colour_mask != [true; 4] {
             unsafe { self.gl.ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) }
@@ -664,7 +665,7 @@ impl RendererImpl {
         }
     }
 
-    /// Fills all of a framebuffer (a surface) with a colour, leaving what's being drawn to as it was (gm8player)
+    /// Fills all of a framebuffer (a surface) with a colour, leaving what's being drawn to as it was (IWannaOpen)
     fn clear_framebuffer(&self, fbo: GLuint, rgba: [f32; 4]) {
         unsafe {
             let mut prev_draw_fbo = 0;
@@ -995,7 +996,7 @@ impl RendererImpl {
         assert_eq!(self.gl.GetError(), 0);
     }
 
-    /// gm8player: makes sure there's a `snapshot` of this size
+    /// IWannaOpen: makes sure there's a `snapshot` of this size
     unsafe fn prepare_snapshot(&mut self, size: (GLint, GLint)) {
         if self.snapshot.as_ref().map_or(false, |s| s.size == size) {
             return
@@ -1126,7 +1127,7 @@ impl RendererImpl {
         }
     }
 
-    /// Alphas can have a way to blend of their own with GameMaker 8.2's extensions (gm8player)
+    /// Alphas can have a way to blend of their own with GameMaker 8.2's extensions (IWannaOpen)
     fn apply_blend_mode(&self, (src, dst): (BlendType, BlendType)) {
         unsafe {
             match self.separate_alpha_blend() {
@@ -1138,7 +1139,7 @@ impl RendererImpl {
         }
     }
 
-    /// gm8player: remembers where the viewport is now
+    /// IWannaOpen: remembers where the viewport is now
     fn viewport_set(&mut self, viewport: [GLint; 4]) {
         if self.viewport != viewport {
             self.viewport = viewport;
@@ -1147,7 +1148,7 @@ impl RendererImpl {
         }
     }
 
-    /// gm8player: gives the GPU the matrix that GameMaker: Studio's lines and points, or its other shapes, need
+    /// IWannaOpen: gives the GPU the matrix that GameMaker: Studio's lines and points, or its other shapes, need
     fn set_line_matrix(&mut self, lines: bool) {
         let mut matrix = self.queue_render_state.viewproj_matrix;
         if lines {
@@ -1179,7 +1180,7 @@ impl RendererImpl {
         }
     }
 
-    /// gm8player: where a shape's corner goes: a pixel further right and down in GameMaker: Studio
+    /// IWannaOpen: where a shape's corner goes: a pixel further right and down in GameMaker: Studio
     fn shape_point(&self, x: f64, y: f64) -> (f64, f64) {
         if self.studio { (x + 1.0, y + 1.0) } else { (x, y) }
     }
@@ -1193,7 +1194,7 @@ impl RendererImpl {
         }
     }
 
-    /// gm8player: whether vertices without a texture lose their coordinates (see `mark_untextured`). That's only done
+    /// IWannaOpen: whether vertices without a texture lose their coordinates (see `mark_untextured`). That's only done
     /// when it matters, as shaders made for GameMaker 8.2 can use them. GameMaker: Studio's are told by it, too.
     fn marks_untextured(&self) -> bool {
         self.studio || !bool::from(self.next_render_state.texture_blend)
@@ -1222,7 +1223,7 @@ impl RendererImpl {
         }
     }
 
-    /// gm8player: whether what's drawn next needs nothing that PLAIN's shaders leave out
+    /// IWannaOpen: whether what's drawn next needs nothing that PLAIN's shaders leave out
     fn is_plain(&self) -> bool {
         let state = &self.queue_render_state;
         [state.texture_repeat, state.fog_enabled, state.depth_test, state.lighting] == [GLBool::False; 4]
@@ -1230,7 +1231,7 @@ impl RendererImpl {
             && self.direct3d.as_ref().map_or(true, |d| d.is_plain())
     }
 
-    /// gm8player: switches to the program for what's drawn next: the game's own one, if it has set any
+    /// IWannaOpen: switches to the program for what's drawn next: the game's own one, if it has set any
     fn choose_program(&self, plain: bool) {
         let program = match self.custom_shader {
             Some(i) => Some(self.custom_shaders[i].program),
@@ -1244,7 +1245,7 @@ impl RendererImpl {
         }
     }
 
-    /// gm8player: draws a model from its copy in graphics memory, which is made if there isn't one. What all of a
+    /// IWannaOpen: draws a model from its copy in graphics memory, which is made if there isn't one. What all of a
     /// model's vertices share comes from outside of it: their texture's place in the atlas, or that they have none.
     fn draw_model_copy(&mut self, number: u64, buf: &VertexBuffer, atlas: AtlasRect, marked: bool) {
         let array = match self.model_copies.get_mut(&number) {
@@ -1309,7 +1310,7 @@ impl RendererImpl {
         copy
     }
 
-    /// gm8player: deletes the copies of models that aren't drawn any more
+    /// IWannaOpen: deletes the copies of models that aren't drawn any more
     fn forget_model_copies(&mut self) {
         let (gl, frames) = (&self.gl, self.frames);
         self.model_copies.retain(|_, copy| {
@@ -1328,7 +1329,7 @@ impl RendererImpl {
         if buffer.is_empty() {
             return
         }
-        // gm8player: triangles that GameMaker 8.2's extensions only show the edges or corners of
+        // IWannaOpen: triangles that GameMaker 8.2's extensions only show the edges or corners of
         let corners;
         let (shape, buffer) = match self.unusual_fill() {
             Some(fill) if matches!(shape, PrimitiveShape::Triangle) => {
@@ -1787,7 +1788,7 @@ impl RendererTrait for RendererImpl {
         let atlas_ref = self.create_surface(width, height, false)?;
         if let Some(rect) = self.get_rect(atlas_ref) {
             // glClear clears the draw framebuffer, so binding the surface as the read one (as this did) cleared
-            // whatever was being drawn to instead (gm8player)
+            // whatever was being drawn to instead (IWannaOpen)
             let fbo = self.fbo_ids[rect.atlas_id as usize].unwrap();
             self.clear_framebuffer(fbo, [col.r as f32, col.g as f32, col.b as f32, 1.0]);
         }
@@ -1875,7 +1876,7 @@ impl RendererTrait for RendererImpl {
 
             // What a new texture holds is undefined in OpenGL. Drivers on Windows give a clear one, and games that
             // draw a new surface without clearing it first rely on that, but phones' GPUs can hand back memory
-            // that held something else: Escape The Manor's hub was covered in black blocks on a Pixel 7 (gm8player)
+            // that held something else: Escape The Manor's hub was covered in black blocks on a Pixel 7 (IWannaOpen)
             self.clear_framebuffer(fbo, [0.0; 4]);
         }
         let id = self.texture_rects.len() as i32;
@@ -1937,7 +1938,7 @@ impl RendererTrait for RendererImpl {
         mut width: i32,
         mut height: i32,
     ) {
-        // gm8player: what's waiting to be drawn may still use either of them as it is now
+        // IWannaOpen: what's waiting to be drawn may still use either of them as it is now
         self.flush_queue();
         let (src_rect, dest_rect) = match (self.get_rect(src), self.get_rect(dest)) {
             (Some(src), Some(dest)) => (src, dest),
@@ -2571,7 +2572,7 @@ impl RendererTrait for RendererImpl {
         let height: f64 = yscale * f64::from(part_h);
         // calculate pre-rotation corner offsets from sprite origin
         // incl. subtraction 0.5 from left and top (GM does this in an attempt to combat the DX half-pixel offset)
-        // gm8player: GameMaker: Studio doesn't. Taken off before turning, it leaves gaps beside turned sprites.
+        // IWannaOpen: GameMaker: Studio doesn't. Taken off before turning, it leaves gaps beside turned sprites.
         let half = if self.studio { 0.0 } else { 0.5 };
         let (left, top): (f64, f64) = if use_origin {
             (-width * f64::from(atlas_ref.origin_x) - half, -height * f64::from(atlas_ref.origin_y) - half)
@@ -2640,7 +2641,7 @@ impl RendererTrait for RendererImpl {
         let normal = [0.0, 0.0, 0.0];
         let depth = self.depth;
 
-        // correct for gm offset (gm8player: GameMaker: Studio has none)
+        // correct for gm offset (IWannaOpen: GameMaker: Studio has none)
         let half = if self.studio { 0.0 } else { 0.5 };
         let correct = |xoff, yoff| {
             [(xoff - half) as f32, (yoff - half) as f32, depth]
@@ -2718,7 +2719,7 @@ impl RendererTrait for RendererImpl {
         let (y1, y2) = if y2 < y1 { (y2, y1) } else { (y1, y2) };
         let x2 = if x2 == x2.floor() { x2 + 0.01 } else { x2 };
         let y2 = if y2 == y2.floor() { y2 + 0.01 } else { y2 };
-        // gm8player: GameMaker: Studio's outline runs just outside of what it fills, without its corners
+        // IWannaOpen: GameMaker: Studio's outline runs just outside of what it fills, without its corners
         let (x2, y2) = if self.studio { (x2 + 1.0, y2 + 1.0) } else { (x2, y2) };
         self.push_primitive(
             ShapeBuilder::new(outline, self.white_pixel, alpha, self.depth)
@@ -2963,7 +2964,7 @@ impl RendererTrait for RendererImpl {
             Some(_) => (),
             None => buf.number = Some(NEXT_NUMBER.fetch_add(1, Ordering::Relaxed)),
         }
-        // gm8player: a model can be drawn with another texture than the time before
+        // IWannaOpen: a model can be drawn with another texture than the time before
         buf.set_atlas(atlas.into());
         let unmarked = marked.then(|| buf.clone());
         if unmarked.is_some() {
@@ -3145,7 +3146,7 @@ impl RendererTrait for RendererImpl {
         let write_depth = self.queue_render_state.write_depth;
         unsafe {
             self.gl.ClearColor(colour.r as f32, colour.g as f32, colour.b as f32, alpha as f32);
-            // gm8player: unlike OpenGL, Direct3D clears depths even while drawing doesn't write them
+            // IWannaOpen: unlike OpenGL, Direct3D clears depths even while drawing doesn't write them
             self.gl.DepthMask(gl::TRUE);
             self.gl.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
             self.gl.DepthMask(write_depth as _);
@@ -3348,7 +3349,7 @@ impl RendererTrait for RendererImpl {
             // Get framebuffer size
             self.gl.BindTexture(gl::TEXTURE_2D, self.framebuffer.texture);
             let (fb_width, fb_height) = self.bound_texture_size(self.framebuffer.texture);
-            // gm8player: GameMaker 8.2's extensions can make it another size than what it's shown as
+            // IWannaOpen: GameMaker 8.2's extensions can make it another size than what it's shown as
             let (shown_width, shown_height) =
                 self.region.map_or((fb_width, fb_height), |(w, h)| (w as GLint, h as GLint));
 
@@ -3361,7 +3362,7 @@ impl RendererTrait for RendererImpl {
             // Scaling
             let fitted = placement((window_width, window_height), (shown_width, shown_height), scaling);
 
-            // gm8player: on Android, zoomed as the player chose (see zoom.rs). The zoom works in the window's own
+            // IWannaOpen: on Android, zoomed as the player chose (see zoom.rs). The zoom works in the window's own
             // coordinates, down from the top like the touches; the blit counts up from the bottom, so it's flipped.
             // (The fitted picture is centred, so it's the same either way up.)
             let place = || {

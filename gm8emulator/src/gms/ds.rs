@@ -1,4 +1,4 @@
-//! GameMaker: Studio's data structures, where they work differently from GameMaker 8's (gm8player).
+//! GameMaker: Studio's data structures, where they work differently from GameMaker 8's (IWannaOpen).
 //!
 //! Checked against the real runner (GameMaker: Studio 1.4.1804) in a test game (gmsref/reference.txt).
 //!

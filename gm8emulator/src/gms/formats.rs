@@ -1,5 +1,5 @@
 //! Text formats GameMaker: Studio games use, mostly for save files: base64 (RFC 4648), MD5 (RFC 1321) and JSON
-//! (RFC 8259). SHA-1 (RFC 3174) and CRC-32 are here too, for GameMaker 8.2's extensions. Written for gm8player from
+//! (RFC 8259). SHA-1 (RFC 3174) and CRC-32 are here too, for GameMaker 8.2's extensions. Written for IWannaOpen from
 //! the RFCs.
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

@@ -1,9 +1,9 @@
 //! gm82gltf.dll, GameMaker 8.2's extension for 3D scenes: what's in binary glTF 2.0 files (.glb). Its GML half makes
 //! vertex buffers of that and draws them.
 //!
-//! Written for gm8player after the glTF 2.0 specification. How the functions behave is taken from gm8runner
+//! Written for IWannaOpen after the glTF 2.0 specification. How the functions behave is taken from gm8runner
 //! (github.com/cubeww/gm8runner), copyright (c) 2026 gm8runner contributors, under the MIT licence; the notice is in
-//! gm8player's docs/licences.md.
+//! IWannaOpen's docs/licences.md.
 //!
 //! What the functions give the address of is in buffers (see buffers.rs), as the other DLLs only find those.
 

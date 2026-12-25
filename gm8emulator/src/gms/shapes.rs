@@ -1,4 +1,4 @@
-//! The pictures of GameMaker: Studio's particle shapes (gm8player).
+//! The pictures of GameMaker: Studio's particle shapes (IWannaOpen).
 //!
 //! They aren't the same as GameMaker 8's, and they are YoYo Games' work, so they aren't part of this program: they're
 //! read from the exe of the game that is being played, which has them as DDS files (64 by 64, DXT5) one after another,

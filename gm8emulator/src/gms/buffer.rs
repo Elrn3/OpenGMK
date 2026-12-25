@@ -1,4 +1,4 @@
-//! GameMaker: Studio's buffers: blocks of bytes that games read and write values in (gm8player).
+//! GameMaker: Studio's buffers: blocks of bytes that games read and write values in (IWannaOpen).
 //!
 //! A buffer is fixed (it can't grow), grows as it's written, or wraps around to its start. Each value is read or
 //! written at the buffer's position, which then moves past it; peek and poke work at a given offset instead.

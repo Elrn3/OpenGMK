@@ -15,7 +15,7 @@ impl Game {
             Some(e) => e.clone(),
             None => return Ok(()),
         };
-        // gm8player: in GameMaker: Studio, instances that come during the event don't run it (see instancelist.rs)
+        // IWannaOpen: in GameMaker: Studio, instances that come during the event don't run it (see instancelist.rs)
         let phase = self.room.instance_list.gms_begin_phase();
         let mut position = 0;
         while let Some(&object_id) = holders.borrow().get(position) {
@@ -32,7 +32,7 @@ impl Game {
     /// Runs an "Other" event on all instances, without thinking about the event holders first.
     pub fn run_other_event(&mut self, event_sub: u32) -> gml::Result<()> {
         if self.room.instance_list.is_gms() {
-            // gm8player: GameMaker: Studio runs these from the back of its drawing order, for the instances there
+            // IWannaOpen: GameMaker: Studio runs these from the back of its drawing order, for the instances there
             // when they begin: lowest depth first, and oldest first among the same depth.
             for instance in self.room.instance_list.draw_order_backwards() {
                 if self.room.instance_list.get(instance).is_active() {
@@ -482,7 +482,7 @@ impl Game {
 
         let room: Rect = (0.0, 0.0, self.room.width.into(), self.room.height.into());
 
-        // gm8player: GameMaker: Studio looks at every instance's bounding box, which for one without a mask is the
+        // IWannaOpen: GameMaker: Studio looks at every instance's bounding box, which for one without a mask is the
         // point where it is. It runs the outside room event only as an instance goes out, and the intersect boundary
         // event in every step that part of the box is outside, even all of it. (gmsref/reference.txt)
         let gms = self.gms.is_some();
@@ -617,7 +617,7 @@ impl Game {
             self.event_holders[gml::ev::COLLISION].get_index(i).map(|(x, y)| (*x, y.clone()))
         {
             if self.room.instance_list.is_gms() {
-                // gm8player: GameMaker: Studio goes through the target objects first, and for each, through every
+                // IWannaOpen: GameMaker: Studio goes through the target objects first, and for each, through every
                 // instance of this object (gmsref/reference.txt)
                 for target_obj in target_list.borrow().iter().copied() {
                     let mut iter1 = self.room.instance_list.iter_by_object(object as i32);

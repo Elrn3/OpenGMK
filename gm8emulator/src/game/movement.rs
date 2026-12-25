@@ -31,7 +31,7 @@ impl Game {
 
             let gravity = instance.gravity.get();
             if gravity != Real::from(0.0) && crate::instance::gms_floats() {
-                // gm8player: GameMaker: Studio's direction is a 32-bit angle in radians (see instance.rs), so gravity
+                // IWannaOpen: GameMaker: Studio's direction is a 32-bit angle in radians (see instance.rs), so gravity
                 // straight down has a tiny sideways part: cos(270) is 1.19e-8. Its cosine and sine are 32-bit too,
                 // and only the new speeds are rounded. (gmsref/reference.txt)
                 let r = crate::instance::gms_radians(instance.gravity_direction.get());
@@ -163,7 +163,7 @@ impl Game {
         run_event
     }
 
-    /// gm8player: moves an instance along its path as GameMaker: Studio does, and returns whether its path end event
+    /// IWannaOpen: moves an instance along its path as GameMaker: Studio does, and returns whether its path end event
     /// runs, or None if it isn't on a path. Unlike in GameMaker 8:
     /// - its own speed doesn't move it, and it's put on the path even with a path speed of 0 (without the event);
     /// - path_orientation turns the path the way angles go on the screen;

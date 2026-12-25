@@ -1,4 +1,4 @@
-//! GameMaker: Studio's collision functions, where they differ from GameMaker 8's (gm8player).
+//! GameMaker: Studio's collision functions, where they differ from GameMaker 8's (IWannaOpen).
 //!
 //! The bounding boxes and masks themselves are in instance.rs and game.rs. These were checked against the real runner
 //! (GameMaker: Studio 1.4.1804) in a test game (gmsref/reference.txt).

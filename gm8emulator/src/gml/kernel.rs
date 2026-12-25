@@ -43,21 +43,21 @@ fn not_implemented(name: &'static str) -> gml::Result<Value> {
     Ok(Default::default())
 }
 
-/// gm8player: what the ds_grid functions do to a cell
+/// IWannaOpen: what the ds_grid functions do to a cell
 fn add_to_cell(cell: &mut Value, value: &Value) {
     if cell.add_assign(value.clone()).is_err() {
         *cell = value.clone();
     }
 }
 
-/// gm8player: only numbers can be multiplied
+/// IWannaOpen: only numbers can be multiplied
 fn multiply_cell(cell: &mut Value, value: &Value) {
     if let (Some(a), Some(b)) = (cell.as_real(), value.as_real()) {
         *cell = (a * b).into();
     }
 }
 
-/// gm8player: the mean of the cells that hold numbers
+/// IWannaOpen: the mean of the cells that hold numbers
 fn mean<'a>(cells: impl Iterator<Item = &'a Value>) -> Value {
     let (sum, count) = cells.filter_map(Value::as_real).fold((Real::from(0), 0), |(sum, n), value| (sum + value, n + 1));
     if count > 0 { (sum / count.into()).into() } else { Default::default() }
@@ -176,7 +176,7 @@ impl Game {
         Ok(60.into())
     }
 
-    // gm8player: the screen can't be changed, but games go on as if it had been
+    // IWannaOpen: the screen can't be changed, but games go on as if it had been
     pub fn display_set_size(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [any, any])?;
         Ok(gml::TRUE.into())
@@ -202,13 +202,13 @@ impl Game {
         Ok(gml::TRUE.into())
     }
 
-    // gm8player: starts Direct3D anew. The antialiasing it takes doesn't do anything here, and surfaces stay.
+    // IWannaOpen: starts Direct3D anew. The antialiasing it takes doesn't do anything here, and surfaces stay.
     pub fn display_reset(&mut self, _args: &[Value]) -> gml::Result<Value> {
         self.renderer.direct3d().reset_states();
         Ok(Default::default())
     }
 
-    // gm8player: the window is where the game last put it (window_offset_spoof)
+    // IWannaOpen: the window is where the game last put it (window_offset_spoof)
     pub fn display_mouse_get_x(&self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         Ok(self.window_offset_spoof.0.wrapping_add(self.input.mouse_x()).into())
@@ -431,7 +431,7 @@ impl Game {
         Ok(self.window_inner_size.1.into())
     }
 
-    // gm8player: how big the picture is on the window. What it's drawn with keeps its size (Game::back_buffer_size).
+    // IWannaOpen: how big the picture is on the window. What it's drawn with keeps its size (Game::back_buffer_size).
     pub fn window_set_region_size(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (width, height, adapt_window) = expect_args!(args, [int, int, bool])?;
         if width > 0 {
@@ -463,7 +463,7 @@ impl Game {
             n => Scaling::Fixed(n.into_inner()),
         };
         self.scaling = scaling;
-        // gm8player: this had the two cases the wrong way around
+        // IWannaOpen: this had the two cases the wrong way around
         self.fit_window(shrink_window);
         Ok(Default::default())
     }
@@ -577,7 +577,7 @@ impl Game {
         Ok(Default::default())
     }
 
-    /// gm8player: the window's pixels as screen_save writes them. In GameMaker: Studio they're all opaque.
+    /// IWannaOpen: the window's pixels as screen_save writes them. In GameMaker: Studio they're all opaque.
     fn screenshot(&self, width: u32, height: u32, rgba: Box<[u8]>) -> RgbaImage {
         let mut image = RgbaImage::from_vec(width, height, rgba.into()).unwrap();
         if self.gms.is_some() {
@@ -979,7 +979,7 @@ impl Game {
         let gms = self.gms.is_some();
         let lerp = |min: i32, max: i32| {
             if gms {
-                // gm8player: GameMaker: Studio goes from the full bar's colour, so it's rounded the other way
+                // IWannaOpen: GameMaker: Studio goes from the full bar's colour, so it's rounded the other way
                 max + ((1.0 - health_ratio) * f64::from(min - max)) as i32
             } else {
                 (health_ratio * f64::from(max) + (1.0 - health_ratio) * f64::from(min)) as u8 as i32
@@ -1008,7 +1008,7 @@ impl Game {
         Ok(Default::default())
     }
 
-    /// gm8player: GameMaker: Studio draws these borders like draw_rectangle_colour, just outside of the bar
+    /// IWannaOpen: GameMaker: Studio draws these borders like draw_rectangle_colour, just outside of the bar
     fn draw_healthbar_border(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) {
         let alpha = self.draw_alpha.into();
         if self.gms.is_some() {
@@ -1501,7 +1501,7 @@ impl Game {
         Ok(Default::default())
     }
 
-    /// gm8player: how opaque the drawing functions without an alpha argument draw pictures: fully in GameMaker 8, as
+    /// IWannaOpen: how opaque the drawing functions without an alpha argument draw pictures: fully in GameMaker 8, as
     /// draw_set_alpha says in GameMaker: Studio
     fn picture_alpha(&self) -> Real {
         if self.gms.is_some() { self.draw_alpha } else { Real::from(1.0) }
@@ -1597,7 +1597,7 @@ impl Game {
     pub fn draw_sprite_stretched(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
         let (sprite_index, image_index, x, y, w, h) = expect_args!(args, [any, any, any, any, any, any])?;
         let instance = self.room.instance_list.get(context.this);
-        // gm8player: only GameMaker 8 goes by the instance's colour and alpha
+        // IWannaOpen: only GameMaker 8 goes by the instance's colour and alpha
         let (blend, alpha) = if self.gms.is_some() {
             (0xffffff, self.picture_alpha())
         } else {
@@ -1619,7 +1619,7 @@ impl Game {
             let (xscale, yscale) = (w / sprite.width.into(), h / sprite.height.into());
             let (mut x, mut y) = (x, y);
             if self.gms.is_some() {
-                // gm8player: GameMaker: Studio fills the box from (x, y), wherever the sprite's origin is, and draws
+                // IWannaOpen: GameMaker: Studio fills the box from (x, y), wherever the sprite's origin is, and draws
                 // nothing in a box that goes backwards
                 if w < 0.into() || h < 0.into() {
                     return Ok(Default::default())
@@ -1664,7 +1664,7 @@ impl Game {
         ])
     }
 
-    /// gm8player: GameMaker: Studio only draws what's inside of the picture when it draws a part of it: returns the
+    /// IWannaOpen: GameMaker: Studio only draws what's inside of the picture when it draws a part of it: returns the
     /// part's left, top, width and height and its place, cut to a picture of the given size. GameMaker 8 games' parts
     /// stay as they are.
     fn gms_part_inside(
@@ -1802,7 +1802,7 @@ impl Game {
             } else {
                 image_index
             };
-            // gm8player: GameMaker: Studio puts a copy's top left corner at (x, y), wherever the sprite's origin is
+            // IWannaOpen: GameMaker: Studio puts a copy's top left corner at (x, y), wherever the sprite's origin is
             let (mut x, mut y) = (x, y);
             if self.gms.is_some() {
                 x += Real::from(sprite.origin_x) * xscale;
@@ -2280,7 +2280,7 @@ impl Game {
         }
     }
 
-    // gm8player: as gm8runner found, this takes the far edges as well, and tiles of depth 0 whatever `foreground` is
+    // IWannaOpen: as gm8runner found, this takes the far edges as well, and tiles of depth 0 whatever `foreground` is
     pub fn tile_delete_at(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (x, y, foreground) = expect_args!(args, [real, real, bool])?;
         self.room.tile_list.remove_with(|tile| {
@@ -3803,7 +3803,7 @@ impl Game {
         Ok(Default::default())
     }
 
-    // gm8player: like action_webpage in GM8, which just calls it
+    // IWannaOpen: like action_webpage in GM8, which just calls it
     pub fn action_webpage(&mut self, args: &[Value]) -> gml::Result<Value> {
         let address = expect_args!(args, [any])?;
         self.execute_shell(&[address, "".into()])
@@ -4048,7 +4048,7 @@ impl Game {
         match self.play_type {
             PlayType::Normal => {
                 self.rand.randomize();
-                // gm8player: kept for bug reports, and the same again when one is played back (see report.rs)
+                // IWannaOpen: kept for bug reports, and the same again when one is played back (see report.rs)
                 let seed = crate::report::random_seed(self.rand.seed());
                 self.rand.set_seed(seed);
             },
@@ -4292,7 +4292,7 @@ impl Game {
         }
     }
 
-    // gm8player: in GM8.1, which has its strings in UTF-8, this is a character of the font's own encoding
+    // IWannaOpen: in GM8.1, which has its strings in UTF-8, this is a character of the font's own encoding
     pub fn chr(&self, args: &[Value]) -> gml::Result<Value> {
         let code = expect_args!(args, [int])? as u8;
         if self.gm_version == Version::GameMaker8_0 || code < 0x80 {
@@ -4311,7 +4311,7 @@ impl Game {
         let string = expect_args!(args, [bytes])?;
         let first = string.as_ref().first().copied().unwrap_or(0);
         if self.gm_version == Version::GameMaker8_1 && first >= 0x80 {
-            // gm8player: a whole character, as gm8runner found
+            // IWannaOpen: a whole character, as gm8runner found
             let character = self.decode_str(string.as_ref()).chars().next().unwrap_or('\0');
             return Ok(u32::from(character).into())
         }
@@ -4340,7 +4340,7 @@ impl Game {
 
     pub fn string_pos(&self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [bytes, bytes]).map(|(query, main_string)| match self.gm_version {
-            // gm8player: nothing is never found
+            // IWannaOpen: nothing is never found
             _ if query.as_ref().is_empty() => Default::default(),
             Version::GameMaker8_0 => {
                 let query = query.as_ref();
@@ -4356,7 +4356,7 @@ impl Game {
             Version::GameMaker8_1 => {
                 let query = self.decode_str(query.as_ref());
                 let main_string = self.decode_str(main_string.as_ref());
-                // gm8player: counted in characters, as all of these functions do (this used to count bytes)
+                // IWannaOpen: counted in characters, as all of these functions do (this used to count bytes)
                 let position = main_string.find(query.as_ref()).map_or(0, |p| main_string[..p].chars().count() + 1);
                 position.into()
             },
@@ -5033,7 +5033,7 @@ impl Game {
                 let path_start = if forwards { path.start } else { path.end };
                 instance.x.set(path_start.x);
                 instance.y.set(path_start.y);
-                // gm8player: GameMaker: Studio always places the path by its start
+                // IWannaOpen: GameMaker: Studio always places the path by its start
                 let placed_by = if self.gms.is_some() { path.start } else { path_start };
                 instance.path_xstart.set(placed_by.x);
                 instance.path_ystart.set(placed_by.y);
@@ -5067,8 +5067,8 @@ impl Game {
         self.linear_path(context, path_id, (xg, yg), step_size, checkall.then_some(gml::ALL))
     }
 
-    /// gm8player: whether an instance touches what's in the way in the mp_ functions: an object or an instance, or solid
-    /// instances if it's None
+    /// IWannaOpen: whether an instance touches what's in the way in the mp_ functions: an object or an instance, or
+    /// solid instances if it's None
     fn in_the_way(&self, context: &Context, obstacle: Option<i32>) -> bool {
         match obstacle {
             None => self.check_collision_solid(context.this).is_some(),
@@ -5079,7 +5079,7 @@ impl Game {
         }
     }
 
-    /// gm8player: makes a path of an instance's steps until one says that it's there or that it can't go on. The
+    /// IWannaOpen: makes a path of an instance's steps until one says that it's there or that it can't go on. The
     /// instance itself stays where it is.
     fn plan_path(
         &mut self,
@@ -5100,7 +5100,7 @@ impl Game {
         Ok(there.into())
     }
 
-    /// gm8player: mp_linear_path and mp_linear_path_object
+    /// IWannaOpen: mp_linear_path and mp_linear_path_object
     fn linear_path(
         &mut self,
         context: &Context,
@@ -5120,7 +5120,7 @@ impl Game {
         })
     }
 
-    /// gm8player: mp_potential_path and mp_potential_path_object. The path may be `factor` times as long as the way
+    /// IWannaOpen: mp_potential_path and mp_potential_path_object. The path may be `factor` times as long as the way
     /// there is far.
     fn potential_path(
         &mut self,
@@ -5528,7 +5528,7 @@ impl Game {
         }
         let list = &self.room.instance_list;
         let handle = match obj {
-            // gm8player: GameMaker: Studio counts an object's instances in the order they joined its list (gmsref),
+            // IWannaOpen: GameMaker: Studio counts an object's instances in the order they joined its list (gmsref),
             // and all instances from the back of its drawing order: lowest depth, then oldest, first
             gml::ALL if list.is_gms() => list.iter_draw_order_backwards().nth(n as usize),
             obj if obj >= 0 && obj < 100000 && list.is_gms() => list.gms_find(obj, n as usize),
@@ -6153,7 +6153,7 @@ impl Game {
                 let duration = std::time::Duration::from_millis(millis);
                 match self.play_type {
                     PlayType::Normal => {
-                        // gm8player: bug reports (see report.rs) and tests can be played back as fast as it goes
+                        // IWannaOpen: bug reports (see report.rs) and tests can be played back as fast as it goes
                         let testing = crate::report::replaying() || crate::devtest::config().is_some();
                         if self.frame_limiter || !testing {
                             datetime::sleep(duration);
@@ -6365,7 +6365,7 @@ impl Game {
         let c = self.text_files.capacity();
 
         // flush buffer if possible
-        // (Local patch for the gm8player port: only if the file is open, so that closing a file again doesn't fail
+        // (Local patch for the IWannaOpen port: only if the file is open, so that closing a file again doesn't fail
         // here before the range check below. I Wanna Kill The Guy closes its save twice whenever it loads it.)
         if let Some(f) = self.text_files.get_mut(handle - 1) {
             f.flush().map_err(|e| gml::Error::FunctionError("file_text_close".into(), e.to_string()))?;
@@ -6584,7 +6584,7 @@ impl Game {
     pub fn file_delete(&self, args: &[Value]) -> gml::Result<Value> {
         let filename = expect_args!(args, [bytes])?;
         let filename = self.decode_str(filename.as_ref());
-        // gm8player: a file that can't be deleted is no error in GM8
+        // IWannaOpen: a file that can't be deleted is no error in GM8
         let _ = file::delete(file::to_path(&filename).as_ref());
         Ok(Default::default())
     }
@@ -6650,7 +6650,7 @@ impl Game {
         Ok(Default::default())
     }
 
-    // gm8player: the only attribute told is whether it's a folder. The others are those of an ordinary file.
+    // IWannaOpen: the only attribute told is whether it's a folder. The others are those of an ordinary file.
     pub fn file_attributes(&self, args: &[Value]) -> gml::Result<Value> {
         let (path, wanted) = expect_args!(args, [bytes, int])?;
         let path = self.decode_str(path.as_ref());
@@ -6865,7 +6865,7 @@ impl Game {
     pub fn environment_get_variable(&self, args: &[Value]) -> gml::Result<Value> {
         let name = expect_args!(args, [bytes])?;
         let name = self.decode_str(name.as_ref());
-        // gm8player: a phone only has stand-ins for a Windows user's folders
+        // IWannaOpen: a phone only has stand-ins for a Windows user's folders
         if let Some(value) = crate::game::user_folders::variable(&name) {
             return Ok(value.as_str().into())
         }
@@ -7110,7 +7110,7 @@ impl Game {
         Ok((0x1_00000_00000u64 as f64).into())
     }
 
-    // gm8player: how the splash functions show things is up to the app
+    // IWannaOpen: how the splash functions show things is up to the app
     pub fn splash_set_caption(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [any])?;
         Ok(Default::default())
@@ -7216,13 +7216,13 @@ impl Game {
         not_implemented("show_video")
     }
 
-    // gm8player: shown in a message box, so there are no colours, and the player says when to go on
+    // IWannaOpen: shown in a message box, so there are no colours, and the player says when to go on
     pub fn show_text(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (fname, _full, _colour, _delay) = expect_args!(args, [any, any, any, any])?;
         self.action_splash_text(&[fname])
     }
 
-    // Pop-up boxes: local change for the gm8player port, see game/dialogs.rs. They take any value, as GM8 does.
+    // Pop-up boxes: local change for the IWannaOpen port, see game/dialogs.rs. They take any value, as GM8 does.
 
     /// The text of a pop-up box, as GM8 shows the value
     fn dialog_text(&self, value: &Value) -> String {
@@ -7257,7 +7257,7 @@ impl Game {
         let (text, abort) = expect_args!(args, [bytes, bool])?;
         let text = self.decode_str(text.as_ref());
         let error = gml::Error::FunctionError("show_error".into(), text.into());
-        // gm8player: unlike other errors, this one doesn't stop the code that shows it
+        // IWannaOpen: unlike other errors, this one doesn't stop the code that shows it
         if abort {
             self.abort_on_errors = true;
             return Err(error)
@@ -7271,7 +7271,7 @@ impl Game {
         Ok(Default::default())
     }
 
-    /// gm8player: the highscore list is kept with the game's registry values, so that it's still there next time
+    /// IWannaOpen: the highscore list is kept with the game's registry values, so that it's still there next time
     fn highscore_key(&self) -> Vec<u8> {
         [&registry::game_key(self.game_id)[..], b"\\Highscores"].concat()
     }
@@ -7312,7 +7312,7 @@ impl Game {
         Ok(Default::default())
     }
 
-    /// gm8player: the text of a text file or an RTF file
+    /// IWannaOpen: the text of a text file or an RTF file
     fn read_rich_text(&self, fname: &gml::String) -> Option<String> {
         let fname = self.decode_str(fname.as_ref());
         let file = std::fs::read(file::to_path(&fname).as_ref()).ok()?;
@@ -7424,7 +7424,7 @@ impl Game {
         Ok(f64::from(self.ask(Dialog::Buttons { text, buttons }).button).into())
     }
 
-    // gm8player: what message boxes look like is up to the app
+    // IWannaOpen: what message boxes look like is up to the app
     pub fn message_background(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [any])?;
         Ok(Default::default())
@@ -7485,7 +7485,7 @@ impl Game {
         Ok(Default::default())
     }
 
-    // gm8player: there are no menus to show, so the player closes them without choosing
+    // IWannaOpen: there are no menus to show, so the player closes them without choosing
     pub fn show_menu(&mut self, args: &[Value]) -> gml::Result<Value> {
         Ok(expect_args!(args, [any, any])?.1)
     }
@@ -7538,13 +7538,13 @@ impl Game {
         bytes.into()
     }
 
-    // gm8player: nor can a colour be chosen: the box was closed without one
+    // IWannaOpen: nor can a colour be chosen: the box was closed without one
     pub fn get_color(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [any])?;
         Ok((-1).into())
     }
 
-    // gm8player: nor is there a box to choose a file in: it was closed without one
+    // IWannaOpen: nor is there a box to choose a file in: it was closed without one
     pub fn get_open_filename(&mut self, _args: &[Value]) -> gml::Result<Value> {
         Ok("".into())
     }
@@ -7579,7 +7579,7 @@ impl Game {
         let key = expect_args!(args, [int])?;
         if let Ok(vk) = u8::try_from(key) {
             match self.gms.as_mut() {
-                // gm8player: GameMaker: Studio presses it as a key on the keyboard (see gms/kernel.rs)
+                // IWannaOpen: GameMaker: Studio presses it as a key on the keyboard (see gms/kernel.rs)
                 Some(runner) => runner.state.key_messages.push((true, vk)),
                 None => self.simulated_keys.push((true, vk)),
             }
@@ -7591,7 +7591,7 @@ impl Game {
         let key = expect_args!(args, [int])?;
         if let Ok(vk) = u8::try_from(key) {
             match self.gms.as_mut() {
-                // gm8player: and lets go of it as one (see gms/kernel.rs)
+                // IWannaOpen: and lets go of it as one (see gms/kernel.rs)
                 Some(runner) => runner.state.key_messages.push((false, vk)),
                 None => self.simulated_keys.push((false, vk)),
             }
@@ -7688,7 +7688,7 @@ impl Game {
         Ok(self.input.mouse_wheel_down().into())
     }
 
-    // gm8player: there's no joystick (GM8.2 took these functions out too)
+    // IWannaOpen: there's no joystick (GM8.2 took these functions out too)
     pub fn joystick_exists(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [any])?;
         Ok(gml::FALSE.into())
@@ -7761,7 +7761,7 @@ impl Game {
 
     pub fn keyboard_clear(&mut self, args: &[Value]) -> gml::Result<Value> {
         let key = expect_args!(args, [int])?;
-        // gm8player: GameMaker: Studio doesn't take in new input here, as GM8 does (gmsref/reference.txt)
+        // IWannaOpen: GameMaker: Studio doesn't take in new input here, as GM8 does (gmsref/reference.txt)
         if self.gms.is_none() {
             self.process_window_events();
         }
@@ -7782,7 +7782,7 @@ impl Game {
 
     pub fn io_clear(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
-        // gm8player: GameMaker: Studio doesn't take in new input here, as it doesn't in keyboard_clear, and forgets
+        // IWannaOpen: GameMaker: Studio doesn't take in new input here, as it doesn't in keyboard_clear, and forgets
         // what was typed (gmsref/reference.txt)
         if self.gms.is_some() {
             self.input.clear_typed();
@@ -7835,7 +7835,7 @@ impl Game {
         Ok(Default::default())
     }
 
-    // gm8player: there's nobody to play with
+    // IWannaOpen: there's nobody to play with
     pub fn mplay_init_ipx(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         Ok(gml::FALSE.into())
@@ -8070,7 +8070,7 @@ impl Game {
         }
     }
 
-    /// gm8player: the functions GameMaker 5 had for this. They're told the types of up to four arguments; with more,
+    /// IWannaOpen: the functions GameMaker 5 had for this. They're told the types of up to four arguments; with more,
     /// all of them are numbers.
     fn external_define_old(&mut self, count: usize, args: &[Value]) -> gml::Result<Value> {
         let types = if count < 5 { count } else { 0 };
@@ -8406,7 +8406,7 @@ impl Game {
         self.variable_local_array_set(context, &[identifier, ((index1 * 32000) + index2).into(), value])
     }
 
-    // gm8player: games have a clipboard of their own, as the player's might hold anything
+    // IWannaOpen: games have a clipboard of their own, as the player's might hold anything
     pub fn clipboard_has_text(&self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         Ok(self.gm82.clipboard.is_some().into())
@@ -8568,7 +8568,7 @@ impl Game {
         Ok(DateTime::from(datetime).second_of_year().into())
     }
 
-    // gm8player: how far apart two times are, counted as Delphi's DateUtils does
+    // IWannaOpen: how far apart two times are, counted as Delphi's DateUtils does
     pub fn date_year_span(args: &[Value]) -> gml::Result<Value> {
         let days = datetime::days_apart(expect_args!(args, [real, real])?);
         Ok((days / 365.25).into())
@@ -8627,7 +8627,7 @@ impl Game {
         Ok(expect_args!(args, [real])?.fract().into())
     }
 
-    // gm8player: written as Windows does in the system's language
+    // IWannaOpen: written as Windows does in the system's language
     pub fn date_datetime_string(&self, args: &[Value]) -> gml::Result<Value> {
         let datetime = expect_args!(args, [real])?;
         let time = if datetime.fract() == 0.into() { "".into() } else { format!(" {}", self.time_text(datetime)) };
@@ -9146,7 +9146,7 @@ impl Game {
         }
     }
 
-    /// gm8player: reads a .gmspr file. If that fails, it's only logged.
+    /// IWannaOpen: reads a .gmspr file. If that fails, it's only logged.
     fn load_sprite_file(&mut self, fname: gml::String, name: gml::String) -> Option<Box<asset::Sprite>> {
         let fname = self.decode_str(fname.as_ref()).into_owned();
         let loaded = std::fs::read(file::to_path(&fname).as_ref()).and_then(|f| resource_files::read_sprite(&f));
@@ -9288,7 +9288,7 @@ impl Game {
         }
     }
 
-    /// gm8player: copies of a sprite's images
+    /// IWannaOpen: copies of a sprite's images
     fn copy_frames(&mut self, function: &str, sprite: &asset::Sprite) -> gml::Result<Vec<asset::sprite::Frame>> {
         let copy = |frame: &asset::sprite::Frame| {
             let atlas_ref = self.renderer.duplicate_sprite(frame.atlas_ref);
@@ -9698,7 +9698,7 @@ impl Game {
         }
     }
 
-    /// gm8player: reads a .gmbck file. If that fails, it's only logged.
+    /// IWannaOpen: reads a .gmbck file. If that fails, it's only logged.
     fn load_background_file(&mut self, fname: gml::String, name: gml::String) -> Option<Box<asset::Background>> {
         let fname = self.decode_str(fname.as_ref()).into_owned();
         let loaded = std::fs::read(file::to_path(&fname).as_ref()).and_then(|f| resource_files::read_background(&f));
@@ -9951,7 +9951,7 @@ impl Game {
         Ok(self.assets.fonts.get_asset(font).is_some().into())
     }
 
-    /// gm8player: Windows' fonts aren't there, so the letters are the default font's in the size asked for
+    /// IWannaOpen: Windows' fonts aren't there, so the letters are the default font's in the size asked for
     fn system_font(
         &mut self,
         function: &str,
@@ -10117,7 +10117,7 @@ impl Game {
         }
     }
 
-    /// gm8player: the characters of a font made from a sprite. In GameMaker: Studio, a proportional font's go by how
+    /// IWannaOpen: the characters of a font made from a sprite. In GameMaker: Studio, a proportional font's go by how
     /// the sprite's frames were trimmed, and `sep` pixels are left between them.
     fn create_sprite_font(
         &self,
@@ -10340,7 +10340,7 @@ impl Game {
             control_nodes: Default::default(),
             length: Default::default(),
             curve: false,
-            closed: self.gms.is_some(), // gm8player: a new path is closed in GameMaker: Studio
+            closed: self.gms.is_some(), // IWannaOpen: a new path is closed in GameMaker: Studio
             precision: 4,
             start: Default::default(),
             end: Default::default(),
@@ -10494,7 +10494,7 @@ impl Game {
         if let Some(path) = self.assets.paths.get_asset_mut(id) {
             let (xcenter, ycenter) = path.center();
             if self.gms.is_some() {
-                // gm8player: GameMaker: Studio's rounding to 32 bits (gmsref/reference.txt, path9 "rotated")
+                // IWannaOpen: GameMaker: Studio's rounding to 32 bits (gmsref/reference.txt, path9 "rotated")
                 let radians = crate::instance::gms_radians(angle);
                 let cos = Real::from(crate::instance::cos32(radians) as f64);
                 let sin = Real::from(crate::instance::sin32(radians) as f64);
@@ -12451,7 +12451,7 @@ impl Game {
         }
     }
 
-    // gm8player: GameMaker: Studio's runner shuffles like this (checked with the real one), and GM8's most likely too
+    // IWannaOpen: GameMaker: Studio's runner shuffles like this (checked with the real one), and GM8's most likely too
     pub fn ds_list_shuffle(&mut self, args: &[Value]) -> gml::Result<Value> {
         let id = expect_args!(args, [int])?;
         match self.lists.get_mut(id) {
@@ -13166,7 +13166,7 @@ impl Game {
         Ok(Default::default())
     }
 
-    /// gm8player: changes cells with those of a part of a grid, which may be the same one
+    /// IWannaOpen: changes cells with those of a part of a grid, which may be the same one
     fn grid_from_grid(&mut self, name: &str, args: &[Value], change: fn(&mut Value, &Value)) -> gml::Result<Value> {
         let (id, source, x1, y1, x2, y2, xpos, ypos) = expect_args!(args, [int, int, int, int, int, int, int, int])?;
         let (left, top) = (x1.min(x2), y1.min(y2));
@@ -13253,7 +13253,7 @@ impl Game {
         }
     }
 
-    /// gm8player: the cells of a disk that hold numbers
+    /// IWannaOpen: the cells of a disk that hold numbers
     fn disk_numbers(&self, function: &str, args: &[Value]) -> gml::Result<Vec<Value>> {
         let (id, xm, ym, r) = expect_args!(args, [int, real, real, real])?;
         match self.grids.get(id) {
@@ -13576,7 +13576,7 @@ impl Game {
         not_implemented("sound_3d_set_sound_cone")
     }
 
-    // gm8player: there's no CD drive
+    // IWannaOpen: there's no CD drive
     pub fn cd_init(&self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         Ok(Default::default())
@@ -14428,7 +14428,7 @@ impl Game {
         let (model_id, fname) = expect_args!(args, [int, bytes])?;
         let fname = self.decode_str(fname.as_ref());
         fn load_model(fname: &str) -> Result<model::Model, Box<dyn std::error::Error>> {
-            // gm8player: numbers like -1.4E-9 and lines that end with only LF work too, as in WannaFest22's models
+            // IWannaOpen: numbers like -1.4E-9 and lines that end with only LF work too, as in WannaFest22's models
             fn numbers(line: &[u8]) -> impl Iterator<Item = f64> + '_ {
                 line.split(|b| b.is_ascii_whitespace()).filter(|text| !text.is_empty()).map(|text| {
                     let number = String::from_utf8_lossy(text).replace(',', ".").parse::<f64>();

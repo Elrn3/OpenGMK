@@ -2,7 +2,7 @@
 //!
 //! Adapted from gm82core (github.com/GM82Project/gm82core), copyright (c) 2019-2025 renex, under its zlib-style
 //! licence; its timer is from High Resolution Timer 2, copyright (c) 2006 Kyle Smith, power_next, string_hex and
-//! real_hex are by Lovey01, and the noise is Ken Perlin's "Improved Noise" (2002). The notices are in gm8player's
+//! real_hex are by Lovey01, and the noise is Ken Perlin's "Improved Noise" (2002). The notices are in IWannaOpen's
 //! docs/licences.md. This isn't the original: it was translated to Rust, and where the DLL changes the original
 //! runner's memory or asks Windows, this does the same with this runner's own state.
 //!
@@ -575,9 +575,10 @@ fn system_language() -> u32 {
 #[cfg(not(windows))]
 static LANGUAGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1033);
 
-/// Tells what language the system is in, by its code ("ja", "en")
-pub fn set_language(code: &str) {
-    let _number = match code.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("") {
+/// Tells what language the system is in, by its tag ("ja", "en-US", "zh-Hant-TW")
+pub fn set_language(tag: &str) {
+    let mut parts = tag.split(|c: char| !c.is_ascii_alphabetic());
+    let _number = match parts.next().unwrap_or("") {
         "ja" => 1041,
         "de" => 1031,
         "es" => 3082,
@@ -588,6 +589,7 @@ pub fn set_language(code: &str) {
         "pl" => 1045,
         "pt" => 1046,
         "ru" => 1049,
+        "zh" if parts.any(|part| matches!(part, "Hant" | "TW" | "HK" | "MO")) => 1028,
         "zh" => 2052,
         _ => 1033,
     };

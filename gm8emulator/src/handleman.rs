@@ -57,7 +57,7 @@ impl<T> HandleList<T> {
         self.add(handle).unwrap()
     }
 
-    /// gm8player: how many handles are in use
+    /// IWannaOpen: how many handles are in use
     pub fn count(&self) -> usize {
         self.0.iter().flatten().count()
     }

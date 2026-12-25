@@ -1,5 +1,5 @@
-// gm8player: the GameMaker: Studio 1.4 reference test. Built into a data.win by `gmsref`; run in the real runner and
-// in gm8player's, it writes reftest.txt (and reftest2.txt after its game_restart), which should match line for line.
+// IWannaOpen: the GameMaker: Studio 1.4 reference test. Built into a data.win by `gmsref`; run in the real runner and
+// in IWannaOpen's, it writes reftest.txt (and reftest2.txt after its game_restart), which should match line for line.
 // Every group logs only while its frame count (t, counted from 0 in each room) is small, then moves on.
 
 // ---------------------------------------------------------------- helpers
@@ -2975,7 +2975,7 @@ ev("keys5", "keyrelease K");
 // or after it. Its lines go to reftest_time.txt, which isn't compared with ours: in the real runner, the answer is up
 // to Windows' timing.
 @script ktime_busy
-// Keeps the frame busy for argument0 microseconds (and for at most 300000 turns). In gm8player, whose clock moves only
+// Keeps the frame busy for argument0 microseconds (and for at most 300000 turns). In IWannaOpen, whose clock moves only
 // between frames, it stops at once.
 var t0, i;
 t0 = get_timer();

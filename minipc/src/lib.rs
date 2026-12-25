@@ -1,4 +1,4 @@
-//! A small PC, just big enough to run the exe of a GameMaker: Studio game (gm8player, not part of OpenGMK).
+//! A small PC, just big enough to run the exe of a GameMaker: Studio game (IWannaOpen, not part of OpenGMK).
 //!
 //! Games made with the YoYo Compiler have no bytecode that a runner could run: their code is machine code for 32-bit
 //! Windows, together with GameMaker's own runtime in one exe. So this runs the exe as it is. `cpu` is an interpreter

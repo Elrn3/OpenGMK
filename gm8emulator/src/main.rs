@@ -185,13 +185,13 @@ fn xmain() -> i32 {
         println!("loading '{}'...", input);
     }
 
-    // gm8player: compatibility tests can save bug reports, and play them back
+    // IWannaOpen: compatibility tests can save bug reports, and play them back
     if let Err(e) = gm8emulator::devtest::init_reports(file_path, &file) {
         eprintln!("{}", e);
         return EXIT_FAILURE;
     }
 
-    // gm8player: some GameMaker: Studio games can only be played by running their exe (see pc.rs)
+    // IWannaOpen: some GameMaker: Studio games can only be played by running their exe (see pc.rs)
     if gm8emulator::pc::is_game(file_path, &file) {
         return match gm8emulator::pc::play(file_path, &file, frame_limiter) {
             Ok(()) => EXIT_SUCCESS,
@@ -202,7 +202,7 @@ fn xmain() -> i32 {
         }
     }
 
-    // gm8player: GameMaker: Studio games (see gms.rs)
+    // IWannaOpen: GameMaker: Studio games (see gms.rs)
     let gms = gm8emulator::gms::find_data(file_path, &file).map(gm8emulator::gms::load);
 
     let mut gms_data = None;

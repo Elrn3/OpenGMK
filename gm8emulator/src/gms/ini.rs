@@ -1,4 +1,4 @@
-//! GameMaker: Studio's ini files, and numbers in text files (gm8player).
+//! GameMaker: Studio's ini files, and numbers in text files (IWannaOpen).
 //!
 //! Checked against the real runner (GameMaker: Studio 1.4.1804) in a test game (gmsref/reference.txt):
 //! - An ini file is a list of sections, each a list of keys, and a new section or key goes at the front. Reading a file

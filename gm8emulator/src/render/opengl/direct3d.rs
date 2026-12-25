@@ -1,4 +1,4 @@
-//! gm8player: the OpenGL side of GameMaker 8.2's Direct3D extensions (see render/direct3d.rs).
+//! IWannaOpen: the OpenGL side of GameMaker 8.2's Direct3D extensions (see render/direct3d.rs).
 //!
 //! Games with one of the extensions are drawn with programs of their own: vertex.glsl and fragment.glsl with GM82
 //! defined, or the games' shaders in place of one or both of them. What the extension sets is kept in uniform buffers,

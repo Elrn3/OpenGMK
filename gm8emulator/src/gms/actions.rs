@@ -1,4 +1,4 @@
-//! GameMaker: Studio's functions for drag-and-drop actions, where they differ from GameMaker 8's (gm8player).
+//! GameMaker: Studio's functions for drag-and-drop actions, where they differ from GameMaker 8's (IWannaOpen).
 //!
 //! Fitted to what the real runner (GameMaker: Studio 1.4.1804) gave in a test game (gmsref/reference.txt, group misc9).
 

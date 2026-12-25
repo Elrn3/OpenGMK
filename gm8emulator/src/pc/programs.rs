@@ -1,4 +1,4 @@
-//! gm8player: writes the shader programs that the small PC's pictures are drawn with (see graphics.rs).
+//! IWannaOpen: writes the shader programs that the small PC's pictures are drawn with (see graphics.rs).
 //!
 //! Without shaders, a game says with Direct3D's settings how vertices and textures become pixels. There's a program for
 //! every combination of them that comes up (`Fixed`). A game's own shaders are in GLSL ES 1.00, which has to be spelt

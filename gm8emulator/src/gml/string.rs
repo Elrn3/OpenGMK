@@ -39,7 +39,7 @@ impl fmt::Display for String {
     }
 }
 
-// gm8player: as text, for logs
+// IWannaOpen: as text, for logs
 impl fmt::Debug for String {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         fmt::Debug::fmt(&self.decode_utf8(), f)

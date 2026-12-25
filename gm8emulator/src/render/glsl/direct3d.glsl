@@ -1,4 +1,4 @@
-// gm8player: what all shaders have in common when a game has GameMaker 8.2's Direct3D extensions: vertex.glsl and
+// IWannaOpen: what all shaders have in common when a game has GameMaker 8.2's Direct3D extensions: vertex.glsl and
 // fragment.glsl (which then have GM82 defined), and the game's own shaders translated by d3d9_shader.rs.
 
 struct Light {

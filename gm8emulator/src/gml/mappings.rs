@@ -2142,7 +2142,7 @@ pub const FUNCTIONS: phf::OrderedMap<&'static str, Function> = phf_ordered_map! 
 pub(crate) fn find_function_by_address<T: gml::FunctionTryFromEnum>(
     func: &gml::FunctionPtr<T>,
 ) -> Option<(usize, &str)> {
-    // gm8player: upstream compares with the address of the pointer itself, which finds nothing
+    // IWannaOpen: upstream compares with the address of the pointer itself, which finds nothing
     FUNCTIONS.entries().enumerate()
         .find(|(_, (_, &v))| v.addr() == func.0.addr())
         .map(|(i, (&k, _))| (i, k))

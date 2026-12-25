@@ -1118,25 +1118,26 @@ pub struct Input {
     mouse_position_previous: (i32, i32),
     numlock_state: bool, // spoofed!
 
-    // gm8player: what was typed (keyboard_lastchar and keyboard_string, see `type_key`)
+    // IWannaOpen: what was typed (keyboard_lastchar and keyboard_string, see `type_key`)
     #[serde(default)]
     keyboard_lastchar: Vec<u8>,
     #[serde(default)]
     keyboard_string: Vec<u8>,
 
-    // gm8player: the game is a GameMaker: Studio game, whose keys work a little differently (see `gms_key`)
+    // IWannaOpen: the game is a GameMaker: Studio game, whose keys work a little differently (see `gms_key`)
     #[serde(default)]
     pub gms: bool,
-    // gm8player: in a GameMaker: Studio game, the keys that went down, in the order they did (see `gms_key_still_down`)
+    // IWannaOpen: in a GameMaker: Studio game, the keys that went down, in the order they did (see
+    // `gms_key_still_down`)
     #[serde(default)]
     gms_held: Vec<u8>,
-    // gm8player: right Ctrl (1) and right Alt (2), while the game holds them down with keyboard_key_press, which the
+    // IWannaOpen: right Ctrl (1) and right Alt (2), while the game holds them down with keyboard_key_press, which the
     // real runner takes for the left ones (see `key_message`)
     #[serde(default)]
     gms_right_as_left: u8,
 }
 
-/// gm8player: the character a key makes on Windows (WM_CHAR, as TranslateMessage makes it with a US keyboard layout
+/// IWannaOpen: the character a key makes on Windows (WM_CHAR, as TranslateMessage makes it with a US keyboard layout
 /// and Num Lock on), or None. See `Input::type_key`.
 fn typed_char(vk: u8, shift: bool, ctrl: bool) -> Option<u8> {
     if ctrl {
@@ -1198,7 +1199,7 @@ impl Input {
         }
     }
 
-    /// gm8player: types the character a key press makes (see `typed_char`) into keyboard_lastchar and
+    /// IWannaOpen: types the character a key press makes (see `typed_char`) into keyboard_lastchar and
     /// keyboard_string, as GameMaker does for each character Windows sends it. keyboard_string keeps the last 1024
     /// printable characters, and a backspace takes the last one off. In GM8 only presses from the keyboard (or the
     /// touch buttons) type, not keys the game presses itself with keyboard_key_press: GameMaker: Studio types those
@@ -1229,7 +1230,7 @@ impl Input {
         }
     }
 
-    /// gm8player: a key a GameMaker: Studio game pressed with keyboard_key_press, at the start of the next frame. The
+    /// IWannaOpen: a key a GameMaker: Studio game pressed with keyboard_key_press, at the start of the next frame. The
     /// real runner presses it through Windows (keybd_event), so it comes as a key on the keyboard does (see
     /// `gms_key`), and types its character (gmsref/reference.txt). It takes right Ctrl (163) pressed this way for
     /// left Ctrl (162), as Windows doesn't mark it as the right one (an "extended" key), though keyboard_check_direct
@@ -1241,7 +1242,7 @@ impl Input {
         self.type_key(vk);
     }
 
-    /// gm8player: a key a GameMaker: Studio game let go of with keyboard_key_release, at the start of the next frame
+    /// IWannaOpen: a key a GameMaker: Studio game let go of with keyboard_key_release, at the start of the next frame
     /// (see `key_message`)
     pub fn key_up_message(&mut self, vk: u8) {
         let (seen, bit) = Self::gms_seen_as(vk);
@@ -1249,7 +1250,7 @@ impl Input {
         self.button_release(seen, true);
     }
 
-    /// gm8player: the key the real runner takes a key the game pressed for, and the bit it has in `gms_right_as_left`
+    /// IWannaOpen: the key the real runner takes a key the game pressed for, and the bit it has in `gms_right_as_left`
     /// if that's another key (see `key_message`)
     fn gms_seen_as(vk: u8) -> (u8, u8) {
         match vk {
@@ -1259,21 +1260,21 @@ impl Input {
         }
     }
 
-    /// gm8player: the key a GameMaker: Studio game's keyboard_key and keyboard_lastkey give for a key (as this keeps
+    /// IWannaOpen: the key a GameMaker: Studio game's keyboard_key and keyboard_lastkey give for a key (as this keeps
     /// it, see `VK_FN_INPUT_REMAP`). They give Shift, left or right, as 16, but Ctrl and Alt as left or right (162,
     /// 164): Ctrl pressed as 17 or 162 is 162 (gmsref/reference.txt).
     fn gms_key(code: u8) -> u8 {
         if code == Button::LeftShift as u8 || code == Button::RightShift as u8 { Button::Shift as u8 } else { code }
     }
 
-    /// gm8player: the key a GameMaker: Studio game's keyboard_key goes back to when the key it was is let go of: the
+    /// IWannaOpen: the key a GameMaker: Studio game's keyboard_key goes back to when the key it was is let go of: the
     /// one that went down last of those still down, or 0. So with A, B and C pressed in turn, letting go of C makes it
     /// B, and with B, A and C, it makes it A (gmsref/reference.txt).
     fn gms_key_still_down(&self) -> u8 {
         self.gms_held.iter().rev().find(|&&code| self.button_state[code as usize]).map_or(0, |&code| Self::gms_key(code))
     }
 
-    /// gm8player: io_clear in GameMaker: Studio forgets what was typed as well
+    /// IWannaOpen: io_clear in GameMaker: Studio forgets what was typed as well
     pub fn clear_typed(&mut self) {
         self.keyboard_lastchar.clear();
         self.keyboard_string.clear();
@@ -1297,7 +1298,7 @@ impl Input {
 
     pub fn button_press(&mut self, code: u8, store_cur_prev: bool) {
         let code = VK_FN_INPUT_REMAP[code as usize];
-        // gm8player: in GameMaker: Studio, a key pressed again while it's down isn't pressed again (it still types)
+        // IWannaOpen: in GameMaker: Studio, a key pressed again while it's down isn't pressed again (it still types)
         let again = self.gms && self.button_state[code as usize];
         self.button_state[code as usize] = true;
         if !again {
@@ -1400,7 +1401,7 @@ impl Input {
         match vk {
             VK_NOKEY => !self.keyboard_check_any_internal_indirect(state),
             VK_ANYKEY => self.keyboard_check_any_internal_indirect(state),
-            // gm8player: GameMaker: Studio's keyboard_check functions tell left and right Shift, Ctrl and Alt apart
+            // IWannaOpen: GameMaker: Studio's keyboard_check functions tell left and right Shift, Ctrl and Alt apart
             // too (gmsref/reference.txt)
             _ if self.gms && (Button::LeftShift as u8..=Button::RightAlt as u8).contains(&vk) => {
                 self.keyboard_check_internal(state, vk)
@@ -1441,7 +1442,8 @@ impl Input {
 
     #[inline]
     pub fn keyboard_check_direct(&self, vk: u8) -> bool {
-        // gm8player: right Ctrl or Alt the game pressed, which the real runner takes for the left one (see `key_message`)
+        // IWannaOpen: right Ctrl or Alt the game pressed, which the real runner takes for the left one (see
+        // `key_message`)
         if self.gms_right_as_left != 0 {
             let right = |bit: u8| self.gms_right_as_left & bit != 0;
             match vk {

@@ -49,26 +49,26 @@ pub struct View {
     /// Vertical speed with which to follow an instance
     pub follow_vspeed: i32,
 
-    /// gm8player: what to add to the region's x, y, width and height above. GameMaker: Studio keeps their fractions
+    /// IWannaOpen: what to add to the region's x, y, width and height above. GameMaker: Studio keeps their fractions
     /// (gmsref's view8), but GameMaker 8 rounds them, so there these stay 0.
     pub source_fraction: [f64; 4],
 }
 
 impl View {
-    /// gm8player: the region of the room this view is looking at (x, y, width, height), with its fractions
+    /// IWannaOpen: the region of the room this view is looking at (x, y, width, height), with its fractions
     pub fn source(&self) -> [f64; 4] {
         let whole = [self.source_x, self.source_y, self.source_w, self.source_h];
         std::array::from_fn(|i| f64::from(whole[i]) + self.source_fraction[i])
     }
 
-    /// gm8player: sets the x (0), y (1), width (2) or height (3) of the region with its fraction
+    /// IWannaOpen: sets the x (0), y (1), width (2) or height (3) of the region with its fraction
     pub fn set_source(&mut self, index: usize, value: f64) {
         let whole = value.floor();
         *[&mut self.source_x, &mut self.source_y, &mut self.source_w, &mut self.source_h][index] = whole as i32;
         self.source_fraction[index] = if value.is_finite() { value - whole } else { 0.0 };
     }
 
-    /// gm8player: moves the view after the instance at (x, y) as GameMaker: Studio does. It goes by whole pixels,
+    /// IWannaOpen: moves the view after the instance at (x, y) as GameMaker: Studio does. It goes by whole pixels,
     /// leaving out the fraction of the instance's place, and never faster than the view's speeds: with a speed of 0 it
     /// stays, even if the borders meet in the middle. (gmsref/reference.txt, group view9. How a view at a fraction of a
     /// pixel or outside of the room follows hasn't been checked.)
@@ -122,7 +122,7 @@ impl View {
         (Real::from(x).round().to_i32(), Real::from(y).round().to_i32())
     }
 
-    /// gm8player: the other way round: where a point in the room is on screen
+    /// IWannaOpen: the other way round: where a point in the room is on screen
     pub fn point_on_screen(&self, x: i32, y: i32) -> (i32, i32) {
         let [src_x, src_y, src_w, src_h] = self.source();
         let (mut x, mut y) = (f64::from(x), f64::from(y));

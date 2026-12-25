@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-// gm8player: for setting depths the way that OpenGL ES also has
+// IWannaOpen: for setting depths the way that OpenGL ES also has
 static OPENGL_EXTENSIONS: &[&str] = &["GL_ARB_ES2_compatibility"];
 
 fn main() -> Result<(), Box<dyn Error>> {

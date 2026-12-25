@@ -1,4 +1,4 @@
-//! GameMaker: Studio's maths functions, where they differ from GameMaker 8's (gm8player).
+//! GameMaker: Studio's maths functions, where they differ from GameMaker 8's (IWannaOpen).
 //!
 //! Every formula here was fitted to what the real runner (GameMaker: Studio 1.4.1804) gave in a test game
 //! (gmsref/reference.txt). The runner works angles, directions and distances out in 32-bit floats, as it keeps an

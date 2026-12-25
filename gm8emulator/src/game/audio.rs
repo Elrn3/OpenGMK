@@ -223,7 +223,7 @@ impl AudioManager {
         }
     }
 
-    /// gm8player: somewhere else to play voices, as the DLL re-implementations do (for GameMaker: Studio's audio, see
+    /// IWannaOpen: somewhere else to play voices, as the DLL re-implementations do (for GameMaker: Studio's audio, see
     /// gms/audio.rs)
     pub(crate) fn output(&self) -> dll_audio::Output {
         dll_audio::Output::new(self.mixer_handle.clone(), self.mixer_sample_rate, self.mixer_channel_count, self.do_output)

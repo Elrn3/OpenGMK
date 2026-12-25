@@ -7,14 +7,14 @@ members = [
     "gm8decompiler",
     "gml-parser",
     "gm8exe",
-    # gm8player: GameMaker: Studio 1.4 games
+    # IWannaOpen: GameMaker: Studio 1.4 games
     "gmsdata",
     "gmsref",
-    # gm8player: the PC that runs the real exe of games that have no bytecode
+    # IWannaOpen: the PC that runs the real exe of games that have no bytecode
     "minipc",
 ]
 
-# gm8player: local forks of the window and audio libraries, with Android support added
+# IWannaOpen: local forks of the window and audio libraries, with Android support added
 [patch."https://github.com/viriuwu/ramen"]
 ramen = { path = "../forks/ramen" }
 

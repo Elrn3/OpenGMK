@@ -1,4 +1,4 @@
-//! gm8player: zooming into the game's picture on phones and tablets (local addition, not upstream). The picture is
+//! IWannaOpen: zooming into the game's picture on phones and tablets (local addition, not upstream). The picture is
 //! fitted to the screen first, as always; the player can then make it bigger than that and pick the part of it to
 //! see, from the app's menu. A zoom of 1 is the whole picture, and the zoomed picture always covers at least all of
 //! where the whole one would be, so nothing but the game is ever shown there.

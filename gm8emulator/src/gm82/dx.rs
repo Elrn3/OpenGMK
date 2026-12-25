@@ -2,7 +2,7 @@
 //! GameMaker doesn't set, shaders, vertex buffers, and the pixels of surfaces.
 //!
 //! Adapted from gm82dx9 (github.com/GM82Project/gm82dx9) and from gm82dx8, which is in its history, copyright (c) 2023
-//! renex, under their zlib-style licence; the notice is in gm8player's docs/licences.md. This isn't the original: it
+//! renex, under their zlib-style licence; the notice is in IWannaOpen's docs/licences.md. This isn't the original: it
 //! was translated to Rust, and where the DLLs use Direct3D, this uses the renderer (see render/direct3d.rs).
 //!
 //! The older extension uses the Direct3D 8 device that GameMaker draws with, the newer one makes GameMaker draw with

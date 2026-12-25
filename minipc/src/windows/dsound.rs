@@ -177,7 +177,7 @@ impl Pc {
         let mut text = |text| if wide { self.new_wide_text(text) } else { self.new_ansi_text(text) };
         let (usual, name, module) = (text("Primary Sound Driver"), text("Speakers"), text(""));
         let id = self.allocate(16);
-        self.cpu.memory.write(id, b"gm8playerspeaker");
+        self.cpu.memory.write(id, b"iwannaopen-sound");
         let calls = vec![(function, vec![0, usual, module, parameter]), (function, vec![id, name, module, parameter])];
         self.call_all(calls.into_iter(), OK)
     }

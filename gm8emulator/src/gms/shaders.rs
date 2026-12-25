@@ -64,7 +64,7 @@ pub fn translate(vertex: &str, fragment: &str) -> Translated {
     });
     let mut vertex = String::from(concat!(
         "#version 330 core\n",
-        "// gm8player: what OpenGMK's renderer gives the shader (see gms/shaders.rs)\n",
+        "// IWannaOpen: what OpenGMK's renderer gives the shader (see gms/shaders.rs)\n",
         "layout(std140) uniform RenderState { mat4 model; mat4 viewproj; } gm8p_state;\n",
         "in vec2 gm8p_tex_coord;\n",
         "in vec4 gm8p_atlas_xywh;\n",

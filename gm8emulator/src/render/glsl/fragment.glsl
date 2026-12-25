@@ -1,5 +1,5 @@
 #version 330 core
-#ifndef GM82 // gm8player: games made with GameMaker 8.2 have this in direct3d.glsl
+#ifndef GM82 // IWannaOpen: games made with GameMaker 8.2 have this in direct3d.glsl
 
 struct Light {
     vec4 pos; // padded vec3
@@ -28,7 +28,7 @@ layout(std140) uniform RenderState {
     vec4 fog_colour; // padded vec3
 };
 #ifdef PLAIN
-// gm8player: what most 2D drawing doesn't need. It goes faster on phones without the code for it.
+// IWannaOpen: what most 2D drawing doesn't need. It goes faster on phones without the code for it.
 #define repeat false
 #define fog_enabled false
 #define alpha_test false
@@ -36,7 +36,7 @@ layout(std140) uniform RenderState {
 #endif
 
 uniform sampler2D tex; // can't put this in the state because it's opaque
-uniform bool studio; // gm8player: GameMaker: Studio's way of drawing. Never changes, so it isn't in the state either
+uniform bool studio; // IWannaOpen: GameMaker: Studio's way of drawing. Never changes, so it isn't in the state either
 
 in vec2 frag_tex_coord;
 in vec4 frag_atlas_xywh;
@@ -66,7 +66,7 @@ void main() {
     // keep in mind: the center of a pixel is where its colour is in full; we get the top-left as input
     sprite_coord = tex_coord * frag_atlas_xywh.zw;
     if (studio) {
-        // gm8player: everything was moved by 256ths of a pixel (STUDIO_NUDGE in opengl.rs). Take that out.
+        // IWannaOpen: everything was moved by 256ths of a pixel (STUDIO_NUDGE in opengl.rs). Take that out.
         vec2 step_x = dFdx(sprite_coord);
         vec2 step_y = dFdy(sprite_coord);
         sprite_coord -= (step_x * 2.0 + step_y) / 256.0;
@@ -85,7 +85,7 @@ void main() {
         // get coordinate on sprite but wrapped around (note that fract(x) is equivalent to mod(x, 1.0) and is always positive)
         sprite_coord = studio ? mod(sprite_coord, frag_atlas_xywh.zw) : fract(tex_coord) * frag_atlas_xywh.zw;
         if (lerp && sprite_coord == clamp(sprite_coord, vec2(0.5), frag_atlas_xywh.zw - 0.5)) {
-            // gm8player: the graphics card can do the same, as long as all four pixels are in the sprite
+            // IWannaOpen: the graphics card can do the same, as long as all four pixels are in the sprite
             tex_col = texture(tex, (frag_atlas_xywh.xy + sprite_coord) / tex_size);
         } else if (lerp) {
             // get the exact colour of each of the four pixels this coordinate is near, and mix them

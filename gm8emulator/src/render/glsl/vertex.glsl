@@ -1,5 +1,5 @@
 #version 330 core
-#ifndef GM82 // gm8player: games made with GameMaker 8.2 have this in direct3d.glsl
+#ifndef GM82 // IWannaOpen: games made with GameMaker 8.2 have this in direct3d.glsl
 
 struct Light {
     vec4 pos; // padded vec3
@@ -28,7 +28,7 @@ layout(std140) uniform RenderState {
     vec4 fog_colour; // padded vec3
 };
 #ifdef PLAIN
-// gm8player: what most 2D drawing doesn't need. It goes faster on phones without the code for it.
+// IWannaOpen: what most 2D drawing doesn't need. It goes faster on phones without the code for it.
 #define lighting_enabled false
 #define colour_blending true
 #endif
@@ -53,7 +53,7 @@ out float fog_z;
 #ifdef GM82
 out vec3 frag_specular;
 
-// gm8player: the light that one defined by GameMaker 8.2's extensions gives, worked out like Direct3D does.
+// IWannaOpen: the light that one defined by GameMaker 8.2's extensions gives, worked out like Direct3D does.
 // `towards` is the vertex's normal the other way around.
 vec3 extra_light(int i, vec3 position, vec3 towards) {
     vec4 direction = extra_lights[i].direction;
@@ -87,7 +87,7 @@ vec3 extra_light(int i, vec3 position, vec3 towards) {
     return lights[i].colour.rgb * facing * amount;
 }
 
-// gm8player: texture coordinates made from where a vertex is and faces (D3DTSS_TCI_...)
+// IWannaOpen: texture coordinates made from where a vertex is and faces (D3DTSS_TCI_...)
 vec2 made_tex_coord(vec3 seen, vec3 facing) {
     vec3 mirrored = reflect(normalize(seen), facing);
     if (texture_mode == 0x10000) return facing.xy;
@@ -98,7 +98,7 @@ vec2 made_tex_coord(vec3 seen, vec3 facing) {
 }
 #endif
 
-// gm8player: with a pixel shader of the game's own, `main` comes after this and calls it (see d3d9_shader.rs)
+// IWannaOpen: with a pixel shader of the game's own, `main` comes after this and calls it (see d3d9_shader.rs)
 #ifdef FOR_PIXEL_SHADER
 void fixed_vertex() {
 #else

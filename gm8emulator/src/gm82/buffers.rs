@@ -1,8 +1,8 @@
 //! gm82buf.dll and the older gm82net.dll (GameMaker 8.2's buffer and network extensions): memory that games read and
 //! write byte by byte, and checksums. Their network half is in net.rs.
 //!
-//! Written for gm8player. How the functions behave is taken from gm8runner (github.com/cubeww/gm8runner), copyright
-//! (c) 2026 gm8runner contributors, under the MIT licence; the notice is in gm8player's docs/licences.md.
+//! Written for IWannaOpen. How the functions behave is taken from gm8runner (github.com/cubeww/gm8runner), copyright
+//! (c) 2026 gm8runner contributors, under the MIT licence; the notice is in IWannaOpen's docs/licences.md.
 //!
 //! Buffers have addresses, which games hand to the other DLLs. Here they aren't real ones, but numbers that these
 //! stand-ins look up (`State::at`), so what's outside of a buffer can't be reached.

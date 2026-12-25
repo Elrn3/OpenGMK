@@ -1,4 +1,4 @@
-//! gm8player: plays games by running their exe on a small PC that only exists in memory (see the crate minipc).
+//! IWannaOpen: plays games by running their exe on a small PC that only exists in memory (see the crate minipc).
 //!
 //! That's for games made with GameMaker: Studio's YoYo Compiler (YYC). It turned their code into machine code and put
 //! it in the exe together with GameMaker's own runtime, so there's nothing left that gms.rs could run. This is what's
@@ -25,7 +25,7 @@ use minipc::{
     graphics::Graphics,
     windows::{
         game_folders,
-        host::{Answer, Host, Input, Pixels, Poll, Question, SoundFormat, Start},
+        host::{Answer, Buttons, Host, Input, Pixels, Poll, Question, SoundFormat, Start},
         Event, Pc,
     },
 };
@@ -278,11 +278,16 @@ impl Host for Front {
     fn ask(&mut self, question: &Question) -> Answer {
         let before = Instant::now();
         let text = question.text.clone();
-        let dialog = match (&question.input, &question.buttons[..]) {
+        let dialog = match (&question.input, &question.buttons) {
             (Some(default), _) => Dialog::Input { text, default: default.clone(), number: false },
-            (None, []) | (None, [_]) => Dialog::Message { text },
-            (None, [yes, no]) if yes == "Yes" && no == "No" => Dialog::Question { text },
-            (None, buttons) => Dialog::Buttons { text, buttons: [0, 1, 2].map(|n| buttons.get(n).cloned()) },
+            (None, Buttons::Named(names)) if names.len() > 1 => match &names[..] {
+                [yes, no] if yes == "Yes" && no == "No" => Dialog::Question { text },
+                names => Dialog::Buttons { text, buttons: [0, 1, 2].map(|n| names.get(n).cloned()) },
+            },
+            (None, Buttons::Windows(numbers)) if numbers.len() > 1 => {
+                Dialog::MessageBox { text, buttons: [0, 1, 2].map(|n| numbers.get(n).copied()) }
+            },
+            _ => Dialog::Message { text },
         };
         let answer = report::dialog_answer(|| dialogs::ask(dialog));
         // It wasn't the PC that took so long

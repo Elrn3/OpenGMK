@@ -1,4 +1,4 @@
-//! GameMaker: Studio's audio (gm8player).
+//! GameMaker: Studio's audio (IWannaOpen).
 //!
 //! Sounds are in the data file, or (streamed ones) files next to the game; audio_create_stream adds music files as
 //! more sounds. Each audio_play_sound plays one as a voice in OpenGMK's mixer, as the audio DLL re-implementations do

@@ -1,4 +1,4 @@
-//! gm8player: draws what a program on the small PC draws with Direct3D 9 (see minipc's graphics.rs), with OpenGL.
+//! IWannaOpen: draws what a program on the small PC draws with Direct3D 9 (see minipc's graphics.rs), with OpenGL.
 //!
 //! Every picture is a texture of its own, with the top row first. Direct3D's settings are turned into OpenGL's before
 //! each drawing, as far as they're different from what's set already, and what they say about colors and textures is

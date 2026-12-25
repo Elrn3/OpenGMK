@@ -34,10 +34,19 @@ pub struct Poll {
 pub struct Question {
     pub title: String,
     pub text: String,
-    /// What's on the buttons, from the left
-    pub buttons: Vec<String>,
+    pub buttons: Buttons,
     /// The text that an input field has at first, if there is one
     pub input: Option<String>,
+}
+
+/// The buttons of a box, from the left
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Buttons {
+    /// With what the program wrote on them
+    Named(Vec<String>),
+    /// Windows' own, by their numbers: 1 is OK, 2 Cancel, 3 Abort, 4 Retry, 5 Ignore, 6 Yes, 7 No, 10 Try Again and 11
+    /// Continue. The words on those are in the player's language, and the program never knows them.
+    Windows(&'static [u8]),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

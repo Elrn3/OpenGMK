@@ -1,11 +1,11 @@
 //! The network half of gm82buf.dll and gm82net.dll: sockets and web requests.
 //!
-//! gm8player has no network permission and doesn't connect games to anything, so this does what the DLLs do on a
+//! IWannaOpen has no network permission and doesn't connect games to anything, so this does what the DLLs do on a
 //! computer that isn't connected: connections fail, and nobody ever connects or sends anything. Games use these
 //! functions to look for new versions, for online play and to talk to other programs, and all of them have to cope
 //! with a missing connection.
 //!
-//! Written for gm8player. What the functions give is taken from gm8runner (see buffers.rs).
+//! Written for IWannaOpen. What the functions give is taken from gm8runner (see buffers.rs).
 
 use super::{real, text, Table};
 use crate::{

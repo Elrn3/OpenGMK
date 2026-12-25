@@ -59,7 +59,7 @@ impl MpGrid {
         self.mpgrid[x][y]
     }
 
-    // gm8player: cells outside of the grid are left alone (this used to panic)
+    // IWannaOpen: cells outside of the grid are left alone (this used to panic)
     pub fn set(&mut self, x: usize, y: usize, val: i32) {
         if let Some(cell) = self.mpgrid.get_mut(x).and_then(|column| column.get_mut(y)) {
             *cell = val;
@@ -83,7 +83,7 @@ impl MpGrid {
         self.mpgrid.get(x).and_then(|column| column.get(y)).map_or(false, |&cell| cell >= 0)
     }
 
-    /// gm8player: the points of a shortest path between two positions: these two, and between them the middles of the
+    /// IWannaOpen: the points of a shortest path between two positions: these two, and between them the middles of the
     /// cells it goes through. Diagonal steps don't cut corners. None if there's no path. Follows gm8runner's (MIT);
     /// between several paths of the same length, GM8 might choose another.
     pub fn find_path(&self, start: (i32, i32), goal: (i32, i32), diagonal: bool) -> Option<Vec<(f64, f64)>> {

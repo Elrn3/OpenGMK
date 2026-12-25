@@ -1,4 +1,4 @@
-// Made by gm8player's scripts/gms-case-table.pl from the real runner's log (gmsref/expected/reftest.txt): don't edit.
+// Made by IWannaOpen's scripts/gms-case-table.pl from the real runner's log (gmsref/expected/reftest.txt): don't edit.
 // (start, end, stride, delta): every `stride`th character from `start` to `end` becomes itself plus `delta`.
 
 pub const UPPER: [(u16, u16, u16, i32); 128] = [

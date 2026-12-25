@@ -12,7 +12,7 @@ fn main() {
         eprintln!("can't read {}: {}", args[1], e);
         std::process::exit(1);
     });
-    let name = args.get(3).map_or("gm8player_reftest", String::as_str);
+    let name = args.get(3).map_or("iwannaopen_reftest", String::as_str);
     match gmsref::build::build(&source, name) {
         Ok(data) => {
             std::fs::write(&args[2], &data).unwrap_or_else(|e| {

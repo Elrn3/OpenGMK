@@ -1,4 +1,4 @@
-//! GameMaker: Studio's functions for colours and transparency, where they differ from GameMaker 8's (gm8player).
+//! GameMaker: Studio's functions for colours and transparency, where they differ from GameMaker 8's (IWannaOpen).
 //!
 //! Fitted to what the real runner (GameMaker: Studio 1.4.1804) gave in a test game (gmsref/reference.txt, group
 //! colour9 and alpha9): 828 colours from make_colour_hsv, 312 from merge_colour, and the parts of 24 colours.

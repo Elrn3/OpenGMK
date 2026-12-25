@@ -1,4 +1,4 @@
-// gm8player: a pixel's last steps when a game has GameMaker 8.2's Direct3D extensions (see direct3d.glsl)
+// IWannaOpen: a pixel's last steps when a game has GameMaker 8.2's Direct3D extensions (see direct3d.glsl)
 
 vec3 gm8p_fogged(vec3 colour, float fog) {
     if (!fog_enabled) return colour;

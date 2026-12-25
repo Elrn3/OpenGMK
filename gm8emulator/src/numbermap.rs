@@ -1,4 +1,5 @@
-//! Hash maps for keys that are small numbers, as most of a game's are: variables, objects, places in arrays (gm8player).
+//! Hash maps for keys that are small numbers, as most of a game's are: variables, objects, places in arrays
+//! (IWannaOpen).
 //!
 //! The standard library's hash holds up against keys that were chosen to slow a map down. A game's own numbers don't
 //! need that, and it was most of the work of looking up a variable.

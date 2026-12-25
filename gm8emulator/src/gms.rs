@@ -1,4 +1,4 @@
-//! GameMaker: Studio 1.4 games (gm8player).
+//! GameMaker: Studio 1.4 games (IWannaOpen).
 //!
 //! Their data file is read by the gmsdata crate and turned into the same assets a GM8 game has, so the rest of
 //! OpenGMK can run them: sprite frames, backgrounds and fonts are cut out of the texture pages, and rooms, objects and

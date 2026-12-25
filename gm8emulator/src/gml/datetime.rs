@@ -17,7 +17,7 @@ fn epoch() -> PrimitiveDateTime {
 
 /// How far local time is ahead of UTC
 pub fn local_offset() -> UtcOffset {
-    // gm8player: on Android the time crate doesn't tell, as another thread could be changing the environment while it
+    // IWannaOpen: on Android the time crate doesn't tell, as another thread could be changing the environment while it
     // looks. Nothing in the app does, and Android's own library takes care of its other threads.
     #[cfg(target_os = "android")]
     {
@@ -64,18 +64,18 @@ pub fn days_in_month(year: i32, month: i32) -> u32 {
     i32_to_month(month).map_or(30, |month| time::util::days_in_month(month, year).into())
 }
 
-/// gm8player: how many days lie between two times
+/// IWannaOpen: how many days lie between two times
 pub fn days_apart((first, second): (Real, Real)) -> f64 {
     (first.into_inner() - second.into_inner()).abs()
 }
 
-/// gm8player: -1, 0 or 1 if the first time is before, the same as or after the second. Less than a millisecond between
+/// IWannaOpen: -1, 0 or 1 if the first time is before, the same as or after the second. Less than a millisecond between
 /// them doesn't count, as in Delphi's CompareDateTime.
 pub fn compare(first: f64, second: f64) -> f64 {
     if (first - second).abs() < 1.0 / 86400000.0 { 0.0 } else { (first - second).signum() }
 }
 
-/// gm8player: the same time of the same day some months later, or of the month's last day if it doesn't have that one
+/// IWannaOpen: the same time of the same day some months later, or of the month's last day if it doesn't have that one
 pub fn add_months(datetime: Real, amount: i32) -> Real {
     let date = DateTime::from(datetime);
     let months = date.year() * 12 + date.month() as i32 - 1;
@@ -175,7 +175,7 @@ impl DateTime {
         self.0.weekday().number_from_sunday().into()
     }
 
-    /// gm8player: the date as Windows writes it in a language by default (1041 is Japanese; the others the app speaks
+    /// IWannaOpen: the date as Windows writes it in a language by default (1041 is Japanese; the others the app speaks
     /// or games ask for aren't told apart from English)
     pub fn date_text(&self, language: u32) -> String {
         let (year, month, day) = (self.year(), self.month(), self.day());
@@ -185,7 +185,7 @@ impl DateTime {
         }
     }
 
-    /// gm8player: the time as Windows writes it in a language by default
+    /// IWannaOpen: the time as Windows writes it in a language by default
     pub fn time_text(&self, language: u32) -> String {
         let (hour, minute, second) = (self.hour(), self.minute(), self.second());
         match language {

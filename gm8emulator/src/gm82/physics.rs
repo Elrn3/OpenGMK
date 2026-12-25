@@ -1,10 +1,10 @@
 //! ExtremePhysics.dll, Maarten Baert's extension for things that fall, roll and hang on each other.
 //!
-//! Written for gm8player after the extension's manual (maartenbaert.be/extremephysics) and after how games use it. None
-//! of it is taken from the extension itself, whose licence (LGPL) doesn't fit gm8player's. The manual doesn't say how
-//! everything is calculated. How two materials' numbers go together, how hard things bounce and how far they overlap
-//! was found by measuring a video of the game (WannaFest 22), whose first stage now goes as in that video; the rest
-//! moves much like with the original, but maybe not exactly the same.
+//! Written for IWannaOpen after the extension's manual (maartenbaert.be/extremephysics) and after how games use it.
+//! None of it is taken from the extension itself, whose licence (LGPL) doesn't fit IWannaOpen's. The manual doesn't say
+//! how everything is calculated. How two materials' numbers go together, how hard things bounce and how far they
+//! overlap was found by measuring a video of the game (WannaFest 22), whose first stage now goes as in that video; the
+//! rest moves much like with the original, but maybe not exactly the same.
 //!
 //! This file has the functions that games call. How things move is in physics/world.rs, and what shapes are and where
 //! they touch is in physics/shapes.rs.

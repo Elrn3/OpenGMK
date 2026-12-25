@@ -73,7 +73,7 @@ pub fn display_colour_depth() -> Option<u32> {
 
 fn trim_drive(drive: Option<char>) -> Vec<u16> {
     match drive {
-        // gm8player: a letter used to leave a 0 before the colon, so no drive was ever found
+        // IWannaOpen: a letter used to leave a 0 before the colon, so no drive was ever found
         Some(letter) => letter.to_string().encode_utf16().chain([b':'.into(), b'\\'.into(), 0]).collect(),
         None => {
             let dir = std::env::current_dir().unwrap();

@@ -1,4 +1,4 @@
-//! gm8player: translates compiled Direct3D 9 shaders to GLSL 3.30 (which also compiles as GLSL ES 3.00).
+//! IWannaOpen: translates compiled Direct3D 9 shaders to GLSL 3.30 (which also compiles as GLSL ES 3.00).
 //!
 //! Games made with GameMaker 8.2's DirectX extensions carry their shaders as Direct3D bytecode: the "shader code"
 //! format of Microsoft's Direct3D 9 driver documentation, with the names of the shader's variables in a comment (the
@@ -7,7 +7,7 @@
 //!
 //! How the two halves of a program fit together (what a missing half gives and takes, where the alpha test and fog
 //! go, what an unwritten register reads as) follows gm8runner's dx9_shader_transpiler.cpp:
-//! Copyright (c) 2026 gm8runner contributors, MIT licence (see gm8player's docs/licences.md).
+//! Copyright (c) 2026 gm8runner contributors, MIT licence (see IWannaOpen's docs/licences.md).
 
 use std::{
     collections::{BTreeMap, BTreeSet},

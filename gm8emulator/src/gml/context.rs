@@ -45,7 +45,7 @@ impl Context {
     }
 }
 
-/// gm8player: the arguments passed to the script (or the action with arguments) that is running. As in GM8, the whole
+/// IWannaOpen: the arguments passed to the script (or the action with arguments) that is running. As in GM8, the whole
 /// game has one set of them, so an event that a script sets off sees the script's arguments. The code_compile
 /// functions of GM8.2's core extension count on that. (Upstream has a set in each Context.)
 #[derive(Default)]

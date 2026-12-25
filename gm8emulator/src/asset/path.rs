@@ -1,7 +1,7 @@
 use crate::{gml, instance::stored, math::Real};
 use serde::{Deserialize, Serialize};
 
-// gm8player: GameMaker: Studio keeps all of a path's numbers as 32-bit floats, which is what `stored` makes of them.
+// IWannaOpen: GameMaker: Studio keeps all of a path's numbers as 32-bit floats, which is what `stored` makes of them.
 // That gives the lengths of the 7 paths in gmsref/reference.txt (group path9) and the 77 points on them that the real
 // runner gave.
 #[derive(Clone, Serialize, Deserialize)]
@@ -37,7 +37,7 @@ impl Path {
         for point in &mut self.points {
             *point = point.stored();
         }
-        // ...and take them all away again (gm8player: these used to stay as they were)
+        // ...and take them all away again (IWannaOpen: these used to stay as they were)
         self.length = 0.into();
         self.start = Default::default();
         self.end = Default::default();
@@ -174,7 +174,7 @@ impl Path {
 }
 
 impl Point {
-    /// gm8player: the point as a path keeps it (see `stored`)
+    /// IWannaOpen: the point as a path keeps it (see `stored`)
     fn stored(&self) -> Self {
         Self { x: stored(self.x), y: stored(self.y), speed: stored(self.speed) }
     }

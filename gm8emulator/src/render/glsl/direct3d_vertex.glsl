@@ -1,4 +1,4 @@
-// gm8player: what vertex shaders share when a game has GameMaker 8.2's Direct3D extensions (see direct3d.glsl)
+// IWannaOpen: what vertex shaders share when a game has GameMaker 8.2's Direct3D extensions (see direct3d.glsl)
 
 // A vertex's value. Direct3D keeps colours with red and blue the other way around.
 vec4 gm8p_input(vec4 value, int place) {

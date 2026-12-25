@@ -1,5 +1,5 @@
-//! gm8player: the files GameMaker 8's editor exports a single sprite or background to (.gmspr and .gmbck). Games can
-//! load them while they run. The layout follows gm8runner's loader (MIT, see docs/licences.md of gm8player).
+//! IWannaOpen: the files GameMaker 8's editor exports a single sprite or background to (.gmspr and .gmbck). Games can
+//! load them while they run. The layout follows gm8runner's loader (MIT, see docs/licences.md of IWannaOpen).
 
 use crate::asset::sprite::{self, BoundingBox, ColliderShape};
 use byteorder::{ReadBytesExt, LE};

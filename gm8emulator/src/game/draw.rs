@@ -27,7 +27,7 @@ struct LineIterator<'a> {
     max_width: Option<i32>,
     word_buf: Vec<u8>,
     word_width: i32,
-    /// gm8player: whether this is a GameMaker: Studio game, where the space a line is broken at isn't part of the line
+    /// IWannaOpen: whether this is a GameMaker: Studio game, where the space a line is broken at isn't part of the line
     studio: bool,
 }
 
@@ -190,7 +190,7 @@ impl Game {
             }
         }
 
-        // gm8player: GameMaker: Studio's Pre Draw event comes first, on the window; then the room is drawn on the
+        // IWannaOpen: GameMaker: Studio's Pre Draw event comes first, on the window; then the room is drawn on the
         // application surface (see gms/kernel.rs)
         if self.gms.is_some() {
             self.gms_draw_event(crate::gms::kernel::DRAW_PRE)?;
@@ -225,7 +225,7 @@ impl Game {
             self.draw_view(0.0, 0.0, width.into(), height.into(), 0, 0, width, height, 0.0)?;
         }
 
-        // gm8player: and then puts the application surface on the window. The Post Draw event comes after: here it
+        // IWannaOpen: and then puts the application surface on the window. The Post Draw event comes after: here it
         // draws over the application surface (where GameMaker: Studio puts it hasn't been checked).
         if self.gms.is_some() {
             self.gms_end_room();
@@ -245,7 +245,7 @@ impl Game {
             self.unscaled_height as _,
         );
 
-        // gm8player: GameMaker: Studio's Draw GUI event, drawn over the views (see gms/kernel.rs)
+        // IWannaOpen: GameMaker: Studio's Draw GUI event, drawn over the views (see gms/kernel.rs)
         if self.gms.is_some() {
             self.gms_draw_gui()?;
         }
@@ -263,7 +263,7 @@ impl Game {
         let instance = self.room.instance_list.get(idx);
         if let Some(sprite) = self.assets.sprites.get_asset(instance.sprite_index.get()) {
             if let Some(atlas_ref) = sprite.get_atlas_ref(instance.image_index.get().floor().to_i32()) {
-                // gm8player: GameMaker: Studio draws an instance that nothing has been set for as draw_sprite does,
+                // IWannaOpen: GameMaker: Studio draws an instance that nothing has been set for as draw_sprite does,
                 // so draw_set_alpha counts for it
                 let one = Real::from(1.0);
                 let alpha = if self.gms.is_some()
@@ -315,7 +315,7 @@ impl Game {
             self.renderer.clear_zbuf();
         }
 
-        // gm8player: GameMaker: Studio's Draw Begin event comes before each view's Draw events
+        // IWannaOpen: GameMaker: Studio's Draw Begin event comes before each view's Draw events
         if self.gms.is_some() {
             self.gms_draw_event(crate::gms::kernel::DRAW_BEGIN)?;
         }
@@ -370,7 +370,7 @@ impl Game {
         let tile_end_x = src_x + src_w + (src_h / 2.0).trunc();
         let tile_end_y = src_y + src_h + (src_w / 2.0).trunc();
 
-        // gm8player: GameMaker: Studio tiles all of the view, however it's turned: from the left and upper ends too
+        // IWannaOpen: GameMaker: Studio tiles all of the view, however it's turned: from the left and upper ends too
         // (gmsref's view8). (left, top, right, bottom)
         let studio_extent = self.gms.is_some().then(|| {
             let (sin, cos) = angle.to_radians().sin_cos();
@@ -445,7 +445,7 @@ impl Game {
             }
         }
 
-        // gm8player: GameMaker: Studio keeps its drawing order as instances come and go, and only draws the ones
+        // IWannaOpen: GameMaker: Studio keeps its drawing order as instances come and go, and only draws the ones
         // there when drawing begins (see instancelist.rs)
         let mut iter_inst = if self.room.instance_list.is_gms() {
             self.room.instance_list.iter_by_drawing_snapshot()
@@ -527,7 +527,7 @@ impl Game {
             }
         }
 
-        // gm8player: and its Draw End event after them
+        // IWannaOpen: and its Draw End event after them
         if self.gms.is_some() {
             self.gms_draw_event(crate::gms::kernel::DRAW_END)?;
         }
@@ -607,7 +607,7 @@ impl Game {
         }
 
         if self.gms.is_some() && line_count > 0 {
-            // gm8player: in GameMaker: Studio the last line is as high as the font, whatever the lines' distance
+            // IWannaOpen: in GameMaker: Studio the last line is as high as the font, whatever the lines' distance
             return (width, (line_count - 1) * line_height + font.tallest_char_height as i32)
         }
         (width, line_count * line_height)
@@ -616,7 +616,7 @@ impl Game {
     /// Draws a string to the screen at the given coordinates.
     /// If line_height is None, a line height will be inferred from the font.
     /// If max_width is None, the string will not be given a maximum width.
-    /// `transformed` is whether it's one of the draw_text_transformed functions (gm8player).
+    /// `transformed` is whether it's one of the draw_text_transformed functions (IWannaOpen).
     pub fn draw_string(
         &mut self,
         x: Real,
@@ -642,7 +642,7 @@ impl Game {
             None => font.tallest_char_height as i32,
         };
 
-        // gm8player: GameMaker: Studio's draw_text_transformed functions put the middle of the text exactly there, and
+        // IWannaOpen: GameMaker: Studio's draw_text_transformed functions put the middle of the text exactly there, and
         // not up to half a pixel off
         let exact = transformed && self.gms.is_some();
         let half = |size: i32| if exact { f64::from(size) / 2.0 } else { f64::from(size / 2) };

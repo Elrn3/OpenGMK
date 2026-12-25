@@ -1,11 +1,11 @@
-//! GameMaker 8.2 (local change for the gm8player port, not upstream): native stand-ins for the DLLs of its extensions.
+//! GameMaker 8.2 (local change for the IWannaOpen port, not upstream): native stand-ins for the DLLs of its extensions.
 //!
 //! GameMaker 8.2 is GameMaker 8.1 with patches and a set of extensions (github.com/GM82Project). Half of an extension
 //! is GML, which is inside each game's exe in the version the game was made with and runs as it is. The other half is
 //! a DLL. Most of these DLLs reach into the memory of the original runner or call Windows and Direct3D for it, so they
 //! can't work with this runner, on Windows either: these stand-ins are always used, never the DLLs.
 //!
-//! What each module is based on, and under which licence, is said at its top (and in gm8player's docs/licences.md).
+//! What each module is based on, and under which licence, is said at its top (and in IWannaOpen's docs/licences.md).
 
 pub mod buffers;
 pub mod core;

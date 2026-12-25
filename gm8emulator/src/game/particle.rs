@@ -73,7 +73,7 @@ impl Manager {
         }
     }
 
-    /// gm8player: GameMaker: Studio has its own pictures of the shapes (see gms/shapes.rs)
+    /// IWannaOpen: GameMaker: Studio has its own pictures of the shapes (see gms/shapes.rs)
     pub fn set_shape(&mut self, shape: usize, picture: AtlasRef) {
         if let Some(old) = self.shapes.get_mut(shape) {
             *old = picture;
@@ -93,7 +93,7 @@ impl Manager {
         id
     }
 
-    /// gm8player: how many systems there are, and how many particles are in them
+    /// IWannaOpen: how many systems there are, and how many particles are in them
     pub fn count(&self) -> (usize, usize) {
         let systems = self.systems.iter().flatten();
         (systems.clone().count(), systems.map(|system| system.particles.len()).sum())
@@ -887,7 +887,7 @@ pub enum ParticleColour {
     Mix(i32, i32),
 }
 
-/// gm8player: a whole number below `count`. GameMaker: Studio takes one random value for it, unlike for irandom.
+/// IWannaOpen: a whole number below `count`. GameMaker: Studio takes one random value for it, unlike for irandom.
 /// GameMaker 8 can also give `count` itself.
 fn random_below(rand: &mut Random, count: u32) -> i32 {
     if rand.is_gms() {
@@ -1297,7 +1297,7 @@ impl Particle {
         }
     }
 
-    /// A random part of a colour. gm8player: cut to a whole number in GameMaker: Studio, and rounded in GameMaker 8
+    /// A random part of a colour. IWannaOpen: cut to a whole number in GameMaker: Studio, and rounded in GameMaker 8
     fn random_part(rand: &mut Random, min: i32, max: i32) -> i32 {
         let part = Distribution::Linear.range(rand, min.into(), max.into());
         if gms_floats() { part.into_inner() as i32 } else { part.round().to_i32() }
@@ -1495,7 +1495,7 @@ impl Particle {
         let size = self.size + ptype.size_wiggle * size_wiggle_factor.into();
         let (mut x, mut y) = (f64::from(system_x + self.x), f64::from(system_y + self.y));
         if gms_floats() {
-            // gm8player: GameMaker: Studio draws particles at whole pixels
+            // IWannaOpen: GameMaker: Studio draws particles at whole pixels
             x = x.trunc();
             y = y.trunc();
         }

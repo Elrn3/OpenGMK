@@ -1,4 +1,4 @@
-//! gm8player: the text of an RTF file, for the game information and show_text. Follows Microsoft's description of the
+//! IWannaOpen: the text of an RTF file, for the game information and show_text. Follows Microsoft's description of the
 //! format. Only the text is kept: fonts, colours and pictures aren't.
 
 use encoding_rs::Encoding;

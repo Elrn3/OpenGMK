@@ -322,7 +322,7 @@ impl<'a> Iterator for Lexer<'a> {
                         Token::Operator(eq_combo)
                     } else if op == Operator::Divide && ch2 == b'*' {
                         // multi-line comments
-                        // gm8player: in GM8, the star that starts one can end it too, so "/*/" is a whole comment. The
+                        // IWannaOpen: in GM8, the star that starts one can end it too, so "/*/" is a whole comment. The
                         // final boss of the Delicious Level Design Contest (GM8.2) has its list of small games between
                         // two of these, and players do get them: its Readme.txt lists fixes to some.
 

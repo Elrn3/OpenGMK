@@ -4,7 +4,7 @@
 //!
 //! gm82joy's answers are the ones of gm82joy.c (github.com/GM82Project/gm82joy), copyright (c) 2021 renex and
 //! skyfloogle, under its zlib-style licence, and gm82drag's are the ones of gm8runner (github.com/cubeww/gm8runner),
-//! under the MIT licence. The notices are in gm8player's docs/licences.md.
+//! under the MIT licence. The notices are in IWannaOpen's docs/licences.md.
 
 use super::reals;
 use crate::gml::Function;

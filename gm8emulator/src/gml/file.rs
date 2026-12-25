@@ -92,7 +92,7 @@ where
 }
 
 /// Converts a GML string into a valid filepath by replacing backslashes with file separators
-/// gm8player: folders of a Windows user are looked up (see game/user_folders.rs)
+/// IWannaOpen: folders of a Windows user are looked up (see game/user_folders.rs)
 pub fn to_path(path: &str) -> std::borrow::Cow<str> {
     if let Some(real) = crate::game::user_folders::real(path) {
         return real.to_string_lossy().into_owned().into()
@@ -177,7 +177,7 @@ impl TextHandle {
         }
     }
 
-    /// gm8player: the file being read, for GameMaker: Studio's file_text_read_real (gms/ini.rs)
+    /// IWannaOpen: the file being read, for GameMaker: Studio's file_text_read_real (gms/ini.rs)
     pub fn reader(&mut self) -> Result<&mut BufReader<File>> {
         self.get_reader()
     }

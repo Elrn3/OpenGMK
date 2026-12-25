@@ -35,7 +35,7 @@ pub struct External {
 pub struct ExternalManager {
     externals: Vec<Option<External>>,
     dummy_audio: bool,
-    /// gm8player: which versions of GameMaker 8.2's extensions the game has
+    /// IWannaOpen: which versions of GameMaker 8.2's extensions the game has
     pub gm82: crate::gm82::Versions,
 
     native_manager: native::NativeManager,

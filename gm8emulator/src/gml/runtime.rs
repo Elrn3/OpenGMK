@@ -33,7 +33,7 @@ pub enum Instruction {
     With { target: Node, body: Box<[Instruction]> },
     GlobalVar { fields: Vec<usize> },
     RuntimeError { error: Error },
-    /// gm8player: runs a piece of a GameMaker: Studio game's code (see gms/vm.rs)
+    /// IWannaOpen: runs a piece of a GameMaker: Studio game's code (see gms/vm.rs)
     Gms { code: usize },
 }
 
@@ -628,7 +628,7 @@ impl Game {
 
     /// Works out a function's arguments, and calls it with them. The outer result is an error in the arguments.
     ///
-    /// gm8player: this used to make room for 16 of them every time, and most functions only take one or two.
+    /// IWannaOpen: this used to make room for 16 of them every time, and most functions only take one or two.
     #[inline]
     fn call_with_args(
         &mut self,
@@ -1255,7 +1255,7 @@ impl Game {
             InstanceVariable::MouseLastbutton => Ok(f64::from(self.input.mouse_lastbutton()).into()),
             InstanceVariable::KeyboardKey => Ok(f64::from(self.input.keyboard_key()).into()),
             InstanceVariable::KeyboardLastkey => Ok(f64::from(self.input.keyboard_lastkey()).into()),
-            // gm8player: typed characters (see Input::type_key)
+            // IWannaOpen: typed characters (see Input::type_key)
             InstanceVariable::KeyboardLastchar => Ok(Value::Str(self.input.keyboard_lastchar().to_vec().into())),
             InstanceVariable::KeyboardString => Ok(Value::Str(self.input.keyboard_string().to_vec().into())),
             InstanceVariable::CursorSprite => Ok(self.cursor_sprite.into()),
@@ -1351,7 +1351,7 @@ impl Game {
             InstanceVariable::Depth => {
                 let depth = crate::instance::stored(value.into());
                 if depth != instance.depth.get() {
-                    // gm8player: GameMaker: Studio moves the instance in its drawing order later (see instancelist.rs)
+                    // IWannaOpen: GameMaker: Studio moves the instance in its drawing order later (see instancelist.rs)
                     self.room.instance_list.gms_depth_changed(instance_handle);
                 }
                 instance.depth.set(depth);
@@ -1436,7 +1436,7 @@ impl Game {
             InstanceVariable::Argument13 => self.set_argument(13, value)?,
             InstanceVariable::Argument14 => self.set_argument(14, value)?,
             InstanceVariable::Argument15 => self.set_argument(15, value)?,
-            // gm8player: all 16 can be set like this, however many were passed. GM8.2's code_compile does that
+            // IWannaOpen: all 16 can be set like this, however many were passed. GM8.2's code_compile does that
             InstanceVariable::Argument => match self.arguments.values.get_mut(array_index as usize) {
                 Some(argument) => *argument = value,
                 None => self.set_argument(array_index as usize, value)?,
@@ -1604,7 +1604,7 @@ impl Game {
             InstanceVariable::KeyboardLastchar => {
                 let text: gml::String = value.into();
                 let mut text: &[u8] = text.as_ref();
-                // gm8player: GameMaker: Studio keeps the first character alone (gmsref/reference.txt)
+                // IWannaOpen: GameMaker: Studio keeps the first character alone (gmsref/reference.txt)
                 if self.gms.is_some() && !text.is_empty() {
                     let len = 1 + text[1..].iter().take_while(|&&b| b & 0xC0 == 0x80).count();
                     text = &text[..len];
@@ -1632,7 +1632,7 @@ impl Game {
         Ok(())
     }
 
-    /// gm8player: sets view_xview (0), view_yview (1), view_wview (2) or view_hview (3) of a view. GameMaker 8 rounds
+    /// IWannaOpen: sets view_xview (0), view_yview (1), view_wview (2) or view_hview (3) of a view. GameMaker 8 rounds
     /// them, and GameMaker: Studio keeps their fractions.
     fn set_view_source(&mut self, view: u32, index: usize, value: Value) {
         let value = if self.gms.is_some() { value.into() } else { f64::from(i32::from(value)) };
