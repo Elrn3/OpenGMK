@@ -1,4 +1,5 @@
 #version 330 core
+#ifndef GM82 // gm8player: games made with GameMaker 8.2 have this in direct3d.glsl
 
 struct Light {
     vec4 pos; // padded vec3
@@ -26,27 +27,67 @@ layout(std140) uniform RenderState {
     float fog_end;
     vec4 fog_colour; // padded vec3
 };
+#ifdef PLAIN
+// gm8player: what most 2D drawing doesn't need. It goes faster on phones without the code for it.
+#define repeat false
+#define fog_enabled false
+#define alpha_test false
+#endif
+#endif
 
 uniform sampler2D tex; // can't put this in the state because it's opaque
+uniform bool studio; // gm8player: GameMaker: Studio's way of drawing. Never changes, so it isn't in the state either
 
 in vec2 frag_tex_coord;
 in vec4 frag_atlas_xywh;
 in vec4 frag_blend;
+#ifndef PLAIN
 flat in vec4 frag_blend_flat;
+#endif
 in float fog_z;
+#ifdef GM82
+in vec3 frag_specular;
+#endif
 
 out vec4 out_colour;
 
 void main() {
+    vec2 tex_coord = frag_tex_coord;
+#ifdef GM82
+    // A point drawn as a sprite is as big as its texture
+    if (drawing_sprite_points) {
+        tex_coord = vec2(gl_PointCoord.x, 1.0 - gl_PointCoord.y);
+    }
+#endif
     vec2 tex_size = vec2(textureSize(tex, 0));
     vec2 sprite_coord;
     vec4 tex_col;
     // get colour from texture
     // keep in mind: the center of a pixel is where its colour is in full; we get the top-left as input
+    sprite_coord = tex_coord * frag_atlas_xywh.zw;
+    if (studio) {
+        // gm8player: everything was moved by 256ths of a pixel (STUDIO_NUDGE in opengl.rs). Take that out.
+        vec2 step_x = dFdx(sprite_coord);
+        vec2 step_y = dFdy(sprite_coord);
+        sprite_coord -= (step_x * 2.0 + step_y) / 256.0;
+        if (!lerp) {
+            // The middle of a pixel can be right between two texels, where the graphics card's last bit decides.
+            // With a whole number of pixels per texel or texels per pixel there's nothing to round (for the usual
+            // sizes, 16 or 32), and it's the right or lower one. Otherwise it's mostly the left or upper one with
+            // Direct3D (gmsref's draw8).
+            vec2 texels = max(abs(step_x) + abs(step_y), vec2(0.000001));
+            vec2 rate = max(texels, 1.0 / texels);
+            vec2 whole = step(abs(rate - floor(rate + 0.5)), vec2(0.001));
+            sprite_coord += (whole * 2.0 - 1.0) / 512.0;
+        }
+    }
     if (repeat) {
         // get coordinate on sprite but wrapped around (note that fract(x) is equivalent to mod(x, 1.0) and is always positive)
-        sprite_coord = fract(frag_tex_coord) * frag_atlas_xywh.zw;
-        if (lerp) {
+        sprite_coord = studio ? mod(sprite_coord, frag_atlas_xywh.zw) : fract(tex_coord) * frag_atlas_xywh.zw;
+        if (lerp && sprite_coord == clamp(sprite_coord, vec2(0.5), frag_atlas_xywh.zw - 0.5)) {
+            // gm8player: the graphics card can do the same, as long as all four pixels are in the sprite
+            tex_col = texture(tex, (frag_atlas_xywh.xy + sprite_coord) / tex_size);
+        } else if (lerp) {
             // get the exact colour of each of the four pixels this coordinate is near, and mix them
             vec2 floor_coord = floor(sprite_coord - 0.5);
 
@@ -69,10 +110,18 @@ void main() {
         }
     } else {
         // clamp to center of edge pixels
-        sprite_coord = clamp(frag_tex_coord * frag_atlas_xywh.zw, vec2(0.5), frag_atlas_xywh.zw - 0.5);
+        sprite_coord = clamp(sprite_coord, vec2(0.5), frag_atlas_xywh.zw - 0.5);
         tex_col = texture(tex, (frag_atlas_xywh.xy + sprite_coord) / tex_size);
     }
-    vec4 colour = tex_col * frag_blend * frag_blend_flat;
+    vec4 colour = tex_col * frag_blend;
+#ifndef PLAIN
+    colour *= frag_blend_flat;
+#ifdef GM82
+    colour.rgb = gm8p_fogged(min(colour.rgb + frag_specular, vec3(1.0)), fog_z);
+    if (!gm8p_passes(colour.a)) {
+        discard;
+    }
+#else
     // apply fog
     if (fog_enabled) {
         float f = clamp((fog_end - fog_z) / (fog_end - fog_begin), 0.0, 1.0);
@@ -83,5 +132,7 @@ void main() {
         // discarding is bad for performance but blend modes make this a necessity
         discard;
     }
+#endif
+#endif
     out_colour = colour;
 }

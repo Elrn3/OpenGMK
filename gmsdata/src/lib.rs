@@ -411,6 +411,10 @@ pub struct Summary {
     pub bytecode_version: u8,
     /// Whether the game has bytecode. YYC games don't: their code was compiled into the exe.
     pub has_code: bool,
+    /// The first number of the version of GameMaker: 1 for GameMaker: Studio, 2 for GameMaker Studio 2 and later
+    pub major: u32,
+    /// [`General::info`]
+    pub info: u32,
 }
 
 /// Looks at a data file without reading it all: only the chunks' headers and the start of GEN8 are read. The file
@@ -425,16 +429,18 @@ pub fn summarize(r: &mut (impl std::io::Read + std::io::Seek)) -> Option<Summary
     }
     let end = start + 8 + u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]]));
     let mut at = start + 8;
-    let (mut bytecode_version, mut has_code) = (None, false);
+    let (mut bytecode_version, mut has_code, mut major, mut info) = (None, false, 0, 0);
     while at + 8 <= end {
         r.seek(SeekFrom::Start(at)).ok()?;
         r.read_exact(&mut head).ok()?;
         let len = u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]]));
         match &head[..4] {
             b"GEN8" => {
-                let mut general = [0u8; 2];
-                r.read_exact(&mut general).ok()?;
-                bytecode_version = Some(general[1]);
+                // As in `parse_general`
+                let mut general = [0u8; 72];
+                r.read_exact(&mut general[..len.min(72) as usize]).ok()?;
+                bytecode_version = Some(general[1]).filter(|_| len >= 2);
+                (major, info) = (u32_at(&general, 44).ok()?, u32_at(&general, 68).ok()?);
             },
             // An empty chunk is the same as a missing one (see `parse`)
             b"CODE" => has_code = len >= 4,
@@ -442,7 +448,7 @@ pub fn summarize(r: &mut (impl std::io::Read + std::io::Seek)) -> Option<Summary
         }
         at += 8 + len;
     }
-    Some(Summary { bytecode_version: bytecode_version?, has_code })
+    Some(Summary { bytecode_version: bytecode_version?, has_code, major, info })
 }
 
 /// Finds data built into an exe (games can be built as a single exe): the offset of its "FORM" header.
@@ -1227,9 +1233,12 @@ mod summary_tests {
     fn summarizes_bytecode_and_yyc_games() {
         let bytecode = data_file(&[(b"GEN8", &[0, 16, 0, 0]), (b"TXTR", &[1, 2, 3, 4]), (b"CODE", &[0, 0, 0, 0])]);
         let summary = summarize(&mut std::io::Cursor::new(&bytecode[..]));
-        assert_eq!(summary, Some(Summary { bytecode_version: 16, has_code: true }));
-        let yyc = data_file(&[(b"GEN8", &[0, 16, 0, 0]), (b"CODE", &[])]);
-        assert_eq!(summarize(&mut std::io::Cursor::new(&yyc[..])), Some(Summary { bytecode_version: 16, has_code: false }));
+        assert_eq!(summary, Some(Summary { bytecode_version: 16, has_code: true, major: 0, info: 0 }));
+        let mut general = [0; 80];
+        (general[1], general[44], general[68]) = (17, 2, info::INTERPOLATE as u8);
+        let yyc = data_file(&[(b"GEN8", &general), (b"CODE", &[])]);
+        let summary = summarize(&mut std::io::Cursor::new(&yyc[..]));
+        assert_eq!(summary, Some(Summary { bytecode_version: 17, has_code: false, major: 2, info: info::INTERPOLATE }));
         // Data further into a file, as when it's built into an exe
         let mut exe = b"MZ and so on".to_vec();
         exe.extend_from_slice(&bytecode);

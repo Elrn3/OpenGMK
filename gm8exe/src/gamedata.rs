@@ -14,7 +14,17 @@ pub fn identify(exe: &mut io::Cursor<&mut [u8]>, upx_data: Option<(u32, u32)>) -
         Some((max_size, disk_offset)) => {
             let mut unpacked = upx::unpack(exe, max_size, disk_offset, logger)?;
             let mut unpacked = io::Cursor::new(&mut *unpacked);
-            Ok(antidec::check80(&mut unpacked)?.is_some() || antidec::check81(&mut unpacked)?.is_some())
+            if antidec::check80(&mut unpacked)?.is_some() || antidec::check81(&mut unpacked)?.is_some() {
+                return Ok(true)
+            }
+            // Runners that are only packed (GameMaker 8.2 can do that itself)
+            if let Some(settings) = gm80::read_settings(&mut unpacked, logger)? {
+                return Ok(gm80::locate_with(exe, settings, logger)?)
+            }
+            match gm81::read_settings(&mut unpacked, logger)? {
+                Some(settings) => Ok(gm81::locate_with(exe, settings, logger)?.is_some()),
+                None => Ok(false),
+            }
         },
         None => Ok(antidec::check80(exe)?.is_some()
             || antidec::check81(exe)?.is_some()
@@ -87,6 +97,23 @@ where
                 } else {
                     // Antidec couldn't be decrypted with the settings we read, so we must have got the format wrong
                     Err(ReaderError::UnknownFormat)
+                }
+            } else if let Some(settings) = gm80::read_settings(&mut unpacked, logger)? {
+                // A runner that's only packed
+                if gm80::locate_with(exe, settings, logger)? {
+                    Ok(GameVersion::GameMaker8_0)
+                } else {
+                    Err(ReaderError::UnknownFormat)
+                }
+            } else if let Some(settings) = gm81::read_settings(&mut unpacked, logger)? {
+                // The same for GM8.1. (GameMaker 8.2 can pack games itself.)
+                match gm81::locate_with(exe, settings, logger)? {
+                    Some(xor_method) => {
+                        gm81::decrypt(exe, logger, xor_method)?;
+                        exe.seek(SeekFrom::Current(20))?;
+                        Ok(GameVersion::GameMaker8_1)
+                    },
+                    None => Err(ReaderError::UnknownFormat),
                 }
             } else {
                 Err(ReaderError::UnknownFormat)

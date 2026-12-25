@@ -1,6 +1,8 @@
 use crate::{
     game::{Assets, GetAsset},
     gml::rand::Random,
+    gms::colours,
+    instance::gms_floats,
     math::Real,
     render::{
         atlas::{AtlasBuilder, AtlasRef},
@@ -71,6 +73,13 @@ impl Manager {
         }
     }
 
+    /// gm8player: GameMaker: Studio has its own pictures of the shapes (see gms/shapes.rs)
+    pub fn set_shape(&mut self, shape: usize, picture: AtlasRef) {
+        if let Some(old) = self.shapes.get_mut(shape) {
+            *old = picture;
+        }
+    }
+
     pub fn create_system(&mut self) -> i32 {
         let ps = Box::new(System::new());
         let id = if let Some(id) = self.systems.iter().position(|x| x.is_none()) {
@@ -82,6 +91,12 @@ impl Manager {
         };
         self.draw_order.push(id);
         id
+    }
+
+    /// gm8player: how many systems there are, and how many particles are in them
+    pub fn count(&self) -> (usize, usize) {
+        let systems = self.systems.iter().flatten();
+        (systems.clone().count(), systems.map(|system| system.particles.len()).sum())
     }
 
     pub fn get_system(&self, id: i32) -> Option<&Box<System>> {
@@ -872,7 +887,30 @@ pub enum ParticleColour {
     Mix(i32, i32),
 }
 
+/// gm8player: a whole number below `count`. GameMaker: Studio takes one random value for it, unlike for irandom.
+/// GameMaker 8 can also give `count` itself.
+fn random_below(rand: &mut Random, count: u32) -> i32 {
+    if rand.is_gms() {
+        (rand.next_u32() % count.max(1)) as i32
+    } else {
+        rand.next_int(count)
+    }
+}
+
+/// How many particles to make for a number: one with a chance of 1 in -number if it's negative (in GameMaker 8, a bit
+/// less than that)
+fn number_to_create(rand: &mut Random, number: i32) -> i32 {
+    if number < 0 {
+        i32::from(random_below(rand, number.unsigned_abs()) == 0)
+    } else {
+        number
+    }
+}
+
 fn colour_lerp(c1: i32, c2: i32, lerp: Real) -> i32 {
+    if gms_floats() {
+        return colours::merge(c1, c2, lerp.into())
+    }
     let c1_part = Real::from(1.0) - lerp;
     let c2_part = lerp;
     let (r1, r2) = (c1 & 0xff, c2 & 0xff);
@@ -1055,7 +1093,7 @@ impl Shape {
         match self {
             Self::Rectangle => true,
             Self::Ellipse => xdiff.into_inner().hypot(ydiff.into_inner()) <= 1.0,
-            Self::Diamond => xdiff + ydiff <= Real::from(1.0),
+            Self::Diamond => xdiff.abs() + ydiff.abs() <= Real::from(1.0),
             Self::Line => true, // This will be dealt with differently
         }
     }
@@ -1199,17 +1237,11 @@ impl System {
             let y = particle.y;
             if let Some(ptype) = types.get_asset(particle.ptype) {
                 if particle.timer >= particle.lifetime {
-                    let mut number = ptype.death_number;
-                    if number < 0 && rand.next_int((-number) as u32) == 0 {
-                        number = 1;
-                    }
+                    let number = number_to_create(rand, ptype.death_number);
                     self.create_particles(x, y, ptype.death_type, None, number, rand, types);
                 } else {
                     // particle is alive
-                    let mut number = ptype.step_number;
-                    if number < 0 && rand.next_int((-number) as u32) == 0 {
-                        number = 1;
-                    }
+                    let number = number_to_create(rand, ptype.step_number);
                     self.create_particles(x, y, ptype.step_type, None, number, rand, types);
                 }
             }
@@ -1239,10 +1271,10 @@ impl Particle {
             let mut subimage = 0;
             if let ParticleGraphic::Sprite { sprite: _, animat: _, stretch: _, random } = ptype.graphic {
                 if random {
-                    subimage = rand.next_int(10000);
+                    subimage = random_below(rand, 10000);
                 }
             }
-            let random_start = rand.next_int(100000);
+            let random_start = random_below(rand, 100000);
             Some(Self {
                 ptype: ptype_id,
                 timer: 0,
@@ -1265,21 +1297,30 @@ impl Particle {
         }
     }
 
+    /// A random part of a colour. gm8player: cut to a whole number in GameMaker: Studio, and rounded in GameMaker 8
+    fn random_part(rand: &mut Random, min: i32, max: i32) -> i32 {
+        let part = Distribution::Linear.range(rand, min.into(), max.into());
+        if gms_floats() { part.into_inner() as i32 } else { part.round().to_i32() }
+    }
+
     fn init_colour(rand: &mut Random, colour_type: &ParticleColour) -> i32 {
         match colour_type {
             ParticleColour::One(c) => *c,
             ParticleColour::Two(c, _) => *c,
             ParticleColour::Three(c, _, _) => *c,
             ParticleColour::RGB { rmin, rmax, gmin, gmax, bmin, bmax } => {
-                let r = Distribution::Linear.range(rand, (*rmin).into(), (*rmax).into()).round().to_i32();
-                let g = Distribution::Linear.range(rand, (*gmin).into(), (*gmax).into()).round().to_i32();
-                let b = Distribution::Linear.range(rand, (*bmin).into(), (*bmax).into()).round().to_i32();
+                let r = Self::random_part(rand, *rmin, *rmax);
+                let g = Self::random_part(rand, *gmin, *gmax);
+                let b = Self::random_part(rand, *bmin, *bmax);
                 r | (g << 8) | (b << 16)
             },
             ParticleColour::HSV { hmin, hmax, smin, smax, vmin, vmax } => {
-                let h = Distribution::Linear.range(rand, (*hmin).into(), (*hmax).into()).round().to_i32();
-                let s = Distribution::Linear.range(rand, (*smin).into(), (*smax).into()).round().to_i32();
-                let v = Distribution::Linear.range(rand, (*vmin).into(), (*vmax).into()).round().to_i32();
+                let h = Self::random_part(rand, *hmin, *hmax);
+                let s = Self::random_part(rand, *smin, *smax);
+                let v = Self::random_part(rand, *vmin, *vmax);
+                if gms_floats() {
+                    return colours::from_hsv(h, s, v)
+                }
 
                 let h = Real::from(h) * Real::from(360.0) / Real::from(255.0);
                 let s = Real::from(s) / Real::from(255.0);
@@ -1452,11 +1493,17 @@ impl Particle {
         }
         size_wiggle_factor -= 1.0;
         let size = self.size + ptype.size_wiggle * size_wiggle_factor.into();
+        let (mut x, mut y) = (f64::from(system_x + self.x), f64::from(system_y + self.y));
+        if gms_floats() {
+            // gm8player: GameMaker: Studio draws particles at whole pixels
+            x = x.trunc();
+            y = y.trunc();
+        }
         if let Some(atlas_ref) = atlas_ref {
             renderer.draw_sprite(
                 atlas_ref,
-                (system_x + self.x).into(),
-                (system_y + self.y).into(),
+                x,
+                y,
                 (ptype.xscale * size).into(),
                 (ptype.yscale * size).into(),
                 angle.into(),
@@ -1600,11 +1647,7 @@ impl Emitter {
         rand: &mut Random,
         types: &dyn GetAsset<Box<ParticleType>>,
     ) {
-        let number = if number < 0 {
-            if rand.next_int(-number as u32) == 0 { 1 } else { return }
-        } else {
-            number
-        };
+        let number = number_to_create(rand, number);
         for _ in 0..number {
             let (xspawn, yspawn) = loop {
                 let mut xspawn = self.distribution.range(rand, Real::from(0.0), Real::from(1.0));

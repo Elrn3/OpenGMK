@@ -169,7 +169,7 @@ impl SuperSound {
         // The real DLL only reads OGG and WAV
         let data = read_file(path)
             .and_then(SoundData::new)
-            .filter(|d| !matches!(d, SoundData::Mp3(_) | SoundData::Midi(_)));
+            .filter(|d| matches!(d, SoundData::Ogg(_) | SoundData::Wav(_)));
         let Some(data) = data else {
             eprintln!("supersound: couldn't load {}", path);
             return "No".into()

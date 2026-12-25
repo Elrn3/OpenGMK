@@ -281,14 +281,15 @@ fn main() {
                 .and_then(|o| o.as_ref())
                 .map_or("?", |o| o.name.as_str());
             println!(
-                "{:6} {:32} at {},{} scale {}x{}{}",
+                "{:6} {:32} at {},{} scale {}x{}{}{}",
                 inst.id,
                 object,
                 inst.x,
                 inst.y,
                 inst.scale_x,
                 inst.scale_y,
-                if inst.creation_code >= 0 { " (code)" } else { "" }
+                if inst.creation_code >= 0 { " code " } else { "" },
+                usize::try_from(inst.creation_code).ok().and_then(|i| data.code.get(i)).map_or("", |c| c.name.as_str())
             );
         }
         return

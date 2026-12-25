@@ -73,6 +73,8 @@ struct PEHeader {
     upx_data: Option<(u32, u32)>,
     /// Position of the .rsrc section on disk
     rsrc_location: Option<u32>,
+    /// Whether there's a .reloc section
+    has_relocations: bool,
 }
 
 /// What a game list needs to know about an exe, found without loading the game.
@@ -128,6 +130,7 @@ where
     let mut upx0_virtual_len: Option<u32> = None;
     let mut upx1_data: Option<(u32, u32)> = None; // virtual size, position on disk
     let mut rsrc_location: Option<u32> = None;
+    let mut has_relocations = false;
 
     let mut sections: Vec<PESection> = Vec::with_capacity(section_count as usize);
 
@@ -158,6 +161,7 @@ where
                 log!(logger, "Found .rsrc section beginning at {}", disk_address);
                 rsrc_location = Some(disk_address);
             },
+            _ if &sect_name == b".reloc\0\0" => has_relocations = true,
             _ => {},
         }
         sections.push(PESection { virtual_size, virtual_address, disk_size, disk_address })
@@ -170,7 +174,41 @@ where
         None => None,
     };
 
-    Ok(PEHeader { sections, upx_data, rsrc_location })
+    Ok(PEHeader { sections, upx_data, rsrc_location, has_relocations })
+}
+
+/// Whether a GameMaker 8.1 game was made with GameMaker 8.2. There are three signs, any of which is enough: it uses
+/// 8.2's extensions; its data ends with 8.2's list of which objects have which events; or its runner is smaller than
+/// any of 8.1's, which end at 3.5 MB at least. (Protected games are smaller too, as they lose their relocations.)
+fn made_with_gm82(header: &PEHeader, extensions: &[Extension], rest: &[u8]) -> bool {
+    let runner_end = header.sections.iter().map(|s| s.disk_address.saturating_add(s.disk_size)).max().unwrap_or(0);
+    extensions.iter().any(|extension| extension.folder_name.0.eq_ignore_ascii_case(b"gm82"))
+        || is_event_list(rest)
+        || (header.upx_data.is_none() && header.has_relocations && runner_end < 3_500_000)
+}
+
+/// Whether this is GameMaker 8.2's list of the objects that have each event, compressed: for each of the 12 kinds of
+/// events, how many events there are and for each of them the objects; then the pairs of objects that collide.
+fn is_event_list(data: &[u8]) -> bool {
+    fn read(data: &[u8]) -> io::Result<()> {
+        let mut data = data;
+        let len = data.read_u32::<LE>()? as usize;
+        let mut list = Vec::new();
+        inflate(data.get(..len).unwrap_or(&[])).read_to_end(&mut list)?;
+        let mut list = list.as_slice();
+        for _ in 0..12 {
+            for _ in 0..list.read_u32::<LE>()? {
+                for _ in 0..list.read_u32::<LE>()? {
+                    list.read_u32::<LE>()?;
+                }
+            }
+        }
+        for _ in 0..list.read_u32::<LE>()? {
+            list.read_u64::<LE>()?;
+        }
+        Ok(())
+    }
+    read(data).is_ok()
 }
 
 /// The icon group used for the window icon, as an .ico file (see `rsrc::find_icons`)
@@ -770,6 +808,10 @@ where
         room_order
     };
 
+    let is_gm82 = matches!(game_ver, GameVersion::GameMaker8_1)
+        && made_with_gm82(&header, &extensions, exe.get_ref().get(exe.position() as usize..).unwrap_or(&[]));
+    log!(logger, "Made with GameMaker 8.2: {}", is_gm82);
+
     Ok(GameAssets {
         extensions,
         sprites,
@@ -788,6 +830,7 @@ where
         dx_dll,
         ico_file_raw,
         version: game_ver,
+        is_gm82,
         help_dialog,
         last_instance_id,
         last_tile_id,

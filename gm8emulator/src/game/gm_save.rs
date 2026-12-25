@@ -3,10 +3,10 @@ use crate::{
     gml,
     instance::DummyFieldHolder,
     instancelist::{InstanceList, TileList},
+    numbermap::NumberSet,
     types::Colour,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 
 /// A save file for use with game_save() and game_load().
 /// The manual explicitly recommends against using save files between sessions, so this may be acceptable.
@@ -21,7 +21,7 @@ pub struct GMSave {
     cursor_sprite: i32,
     cursor_sprite_frame: u32,
     auto_draw: bool,
-    globalvars: HashSet<usize>,
+    globalvars: NumberSet<usize>,
     globals: DummyFieldHolder,
     // TODO persistent stuff
     room: GMRoomSave,

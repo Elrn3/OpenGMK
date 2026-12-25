@@ -13,6 +13,7 @@ use crate::{
     gml::{self, mappings, Context, InstanceVariable, Value},
     instance::InstanceState,
     math::Real,
+    numbermap::NumberMap,
 };
 use gmsdata::{
     bytecode::{self, access, cmp, data_type, op},
@@ -207,6 +208,10 @@ enum Builtin {
     ApplicationSurface,
     DeltaTime,
     FpsReal,
+    /// The map about the event that's running, if it's one of those that answer something the game asked for
+    AsyncLoad,
+    /// The folder files are written in
+    GameSaveId,
     /// The constant undefined, which GameMaker: Studio 1.4 reads as a built-in variable
     Undefined,
     Unknown(u32),
@@ -299,6 +304,17 @@ impl Program {
         self.names.get(id as usize).map_or("?", String::as_str)
     }
 
+    /// The name an ID stands for, whether the code uses it or not (see `named_or_add`)
+    pub fn any_name(&self, id: u32) -> String {
+        match self.names.get(id as usize) {
+            Some(name) => name.clone(),
+            None => {
+                let extra = self.extra_names.borrow();
+                extra.iter().find(|(_, &other)| other == id).map_or_else(|| "?".into(), |(name, _)| name.clone())
+            },
+        }
+    }
+
     /// The ID a variable name has, if the game uses it
     pub fn name_id(&self, name: &str) -> Option<u32> {
         self.name_ids.get(name).copied()
@@ -332,6 +348,8 @@ fn builtin(name: &str, name_id: &mut impl FnMut(&str) -> u32) -> Builtin {
         "application_surface" => Builtin::ApplicationSurface,
         "delta_time" => Builtin::DeltaTime,
         "fps_real" => Builtin::FpsReal,
+        "async_load" => Builtin::AsyncLoad,
+        "game_save_id" => Builtin::GameSaveId,
         "undefined" => Builtin::Undefined,
         _ => {
             if let Some(n) = name.strip_prefix("argument").and_then(|n| n.parse::<usize>().ok()) {
@@ -360,21 +378,21 @@ fn opengmk_function(name: &str) -> Option<gml::Function> {
 /// GameMaker: Studio state for a running game
 pub struct Runner {
     pub program: Rc<Program>,
-    pub globals: HashMap<u32, Var>,
+    pub globals: NumberMap<u32, Var>,
     pub state: kernel::State,
     pub audio: super::audio::Audio,
 }
 
 impl Runner {
     pub fn new(program: Program, audio: super::audio::Audio) -> Self {
-        Self { program: Rc::new(program), globals: HashMap::new(), state: Default::default(), audio }
+        Self { program: Rc::new(program), globals: Default::default(), state: Default::default(), audio }
     }
 }
 
 /// A running piece of code
 struct Frame {
     stack: Vec<Var>,
-    locals: HashMap<u32, Var>,
+    locals: NumberMap<u32, Var>,
     args: Vec<Var>,
     /// The `with` statements it's inside
     envs: Vec<Env>,
@@ -409,7 +427,9 @@ impl Game {
 
     /// Runs a piece of code for OpenGMK: an event, a room's or instance's creation code, or a script
     pub fn gms_execute(&mut self, code: usize, context: &mut Context) -> gml::Result<()> {
-        let args = context.arguments.iter().take(context.argument_count).map(Var::from_value).collect();
+        // Taken, as code that this code sets off doesn't see them (each call has its own here)
+        let arguments = std::mem::take(&mut self.arguments);
+        let args = arguments.values.iter().take(arguments.count).map(Var::from_value).collect();
         let result = self.gms_call(code, context, args)?;
         context.return_value = result.to_value();
         Ok(())
@@ -419,7 +439,7 @@ impl Game {
     pub fn gms_call(&mut self, code: usize, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
         let program = self.gms_program()?;
         let (this, other) = (context.this, context.other);
-        let mut frame = Frame { stack: Vec::with_capacity(16), locals: HashMap::new(), args, envs: Vec::new() };
+        let mut frame = Frame { stack: Vec::with_capacity(16), locals: Default::default(), args, envs: Vec::new() };
         let result = self.gms_run(&program, code, &mut frame, context);
         context.this = this;
         context.other = other;
@@ -772,6 +792,15 @@ impl Game {
             Builtin::ApplicationSurface => Ok(Var::Real(f64::from(kernel::application_surface(self)))),
             Builtin::DeltaTime => Ok(Var::Real(1_000_000.0 / f64::from(self.room.speed.max(1)))),
             Builtin::FpsReal => Ok(Var::Real(f64::from(self.fps))),
+            Builtin::AsyncLoad => {
+                let map = self.gms.as_ref().and_then(|runner| runner.state.web.event_map);
+                Ok(Var::Real(map.unwrap_or(-1).into()))
+            },
+            Builtin::GameSaveId => {
+                let folder = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                let folder = folder.trim_start_matches("\\\\?\\");
+                Ok(Var::from(format!("{}{}", folder, std::path::MAIN_SEPARATOR).as_str()))
+            },
             Builtin::Undefined => Ok(Var::Undefined),
             Builtin::Opengmk(var) => {
                 let handle = self.gms_read_target(target, context)?;
@@ -809,6 +838,8 @@ impl Game {
             | Builtin::ApplicationSurface
             | Builtin::DeltaTime
             | Builtin::FpsReal
+            | Builtin::AsyncLoad
+            | Builtin::GameSaveId
             | Builtin::Undefined => {
                 Err(error("this built-in variable is read-only".into()))
             },
@@ -816,7 +847,7 @@ impl Game {
                 let array_index = index.map_or(0, |i| i.clamp(0, i64::from(u32::MAX)) as u32);
                 let value = value.to_value();
                 for handle in self.gms_write_targets(target, context)? {
-                    self.set_instance_var(handle, &var, array_index, value.clone(), context)?;
+                    self.set_instance_var(handle, &var, array_index, value.clone())?;
                 }
                 Ok(())
             },
@@ -845,7 +876,7 @@ impl Game {
             if let Some(var) = mappings::get_instance_variable_by_name(name.as_bytes()).copied() {
                 let value = value.to_value();
                 for handle in self.gms_write_targets(target, context)? {
-                    self.set_instance_var(handle, &var, 0, value.clone(), context)?;
+                    self.set_instance_var(handle, &var, 0, value.clone())?;
                 }
                 return Ok(())
             }
@@ -871,9 +902,9 @@ impl Game {
             gml::OTHER => Ok(context.other),
             gml::ALL => list.iter_by_drawing().next(list).ok_or_else(|| error("there are no instances".into())),
             id if id >= 100_000 => list.get_by_instid(id).ok_or_else(|| error(format!("instance {} doesn't exist", id))),
+            // The one that joined the object's list first
             object if object >= 0 => list
-                .iter_by_identity(object)
-                .next(list)
+                .gms_find(object, 0)
                 .ok_or_else(|| error(format!("there's no instance of object {}", object))),
             t => Err(error(format!("can't read a variable of {}", t))),
         }

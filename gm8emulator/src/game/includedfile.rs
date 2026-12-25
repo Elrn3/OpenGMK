@@ -26,7 +26,7 @@ impl IncludedFile {
                 ExportSetting::NoExport => None,
                 ExportSetting::TempFolder => Some(temp_directory),
                 ExportSetting::GameFolder => Some(program_directory),
-                ExportSetting::CustomFolder(dir) => Some(dir.clone().into()),
+                ExportSetting::CustomFolder(dir) => Some(crate::gml::file::to_path(&dir).into_owned().into()),
             } {
                 export_path.push(&self.name);
                 self.export_to(&export_path)?;

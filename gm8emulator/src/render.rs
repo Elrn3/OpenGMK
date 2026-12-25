@@ -1,6 +1,8 @@
 //! Game rendering functionality
 
 pub mod atlas;
+pub mod d3d9_shader;
+pub mod direct3d;
 pub mod opengl;
 
 use crate::types::Colour;
@@ -18,6 +20,35 @@ pub enum Scaling {
     Aspect(f64),
     /// Scale to fill window.
     Full,
+}
+
+/// gm8player: where in a window a picture is shown: left, top, width and height
+pub fn placement(window: (i32, i32), shown: (i32, i32), scaling: Scaling) -> (i32, i32, i32, i32) {
+    let ((window_width, window_height), (shown_width, shown_height)) = (window, shown);
+    match scaling {
+        Scaling::Fixed(scale) => {
+            let w = (f64::from(shown_width) * scale) as i32;
+            let h = (f64::from(shown_height) * scale) as i32;
+            ((window_width - w) / 2, (window_height - h) / 2, w, h)
+        },
+        Scaling::Aspect(_) => {
+            if shown_width > 0 && shown_height > 0 {
+                let fixed_width = window_height * shown_width / shown_height;
+                if fixed_width < window_width {
+                    // window is too wide
+                    ((window_width - fixed_width) / 2, 0, fixed_width, window_height)
+                } else {
+                    // window is too tall
+                    let fixed_height = window_width * shown_height / shown_width;
+                    (0, (window_height - fixed_height) / 2, window_width, fixed_height)
+                }
+            } else {
+                // can never be too careful
+                (0, 0, shown_width, shown_height)
+            }
+        },
+        Scaling::Full => (0, 0, window_width, window_height),
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -150,7 +181,6 @@ impl PrimitiveBuilder {
     }
 
     fn push_vertex(&mut self, pos: [f32; 3], tex_coord: [f32; 2], blend: [f32; 4], normal: [f32; 3]) -> &mut Self {
-        let tex_coord = if self.textured { tex_coord } else { [f32::NAN; 2] };
         self.push_vertex_raw(Vertex { pos, tex_coord, blend, normal, atlas_xywh: self.atlas_ref.into() });
         self
     }
@@ -166,19 +196,32 @@ impl PrimitiveBuilder {
     fn get_vertices(&self) -> &[Vertex] {
         &self.vertices
     }
+
+    /// Whether it was given a texture to draw with
+    fn is_textured(&self) -> bool {
+        self.textured
+    }
 }
 
+/// What a model draws, kept between draws. The vertices have their texture coordinates even when there's no texture.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct VertexBuffer {
     points: Vec<Vertex>,
     lines: Vec<Vertex>,
     tris: Vec<Vertex>,
+    /// gm8player: a number for what's in it, given when it's drawn. From the second time on, the renderer draws from a
+    /// copy that it keeps in graphics memory (see opengl.rs).
+    #[serde(skip)]
+    number: Option<u64>,
 }
 
 pub struct Renderer(Box<dyn RendererTrait>);
 
 pub trait RendererTrait {
     fn as_any(&self) -> &dyn Any;
+    /// gm8player: what GameMaker 8.2's Direct3D extensions add
+    fn direct3d(&mut self) -> &mut dyn direct3d::Direct3d;
+    fn direct3d_state(&self) -> &dyn direct3d::Direct3d;
     fn max_texture_size(&self) -> u32;
     fn push_atlases(&mut self, atl: atlas::AtlasBuilder) -> Result<(), String>;
     fn upload_sprite(
@@ -191,6 +234,9 @@ pub trait RendererTrait {
     ) -> Result<AtlasRef, String>;
     fn duplicate_sprite(&mut self, atlas_ref: AtlasRef) -> Result<AtlasRef, String>;
     fn delete_sprite(&mut self, atlas_ref: AtlasRef);
+
+    /// gm8player: whether to cover pixels the way GameMaker: Studio does instead of GameMaker 8 (see opengl.rs)
+    fn set_studio(&mut self, studio: bool);
 
     /// gm8player: compiles a GameMaker: Studio shader, already translated to GLSL 3.30 (see gms/shaders.rs).
     /// Returns its number for `set_shader`.
@@ -319,10 +365,10 @@ pub trait RendererTrait {
     fn set_projection_perspective(&mut self, x: f64, y: f64, w: f64, h: f64, angle: f64);
     fn set_view(
         &mut self,
-        src_x: i32,
-        src_y: i32,
-        src_w: i32,
-        src_h: i32,
+        src_x: f64,
+        src_y: f64,
+        src_w: f64,
+        src_h: f64,
         src_angle: f64,
         port_x: i32,
         port_y: i32,
@@ -357,6 +403,13 @@ pub trait RendererTrait {
     fn set_texture_repeat(&mut self, repeat: bool);
 
     fn get_pixels(&self, x: i32, y: i32, w: i32, h: i32) -> Box<[u8]>;
+    /// gm8player: starts copying the finished frame, shrunk to at most this width, without waiting for the GPU
+    fn start_snapshot(&mut self, max_width: u32);
+    /// gm8player: the last copy `start_snapshot` started, once: its size and RGBA pixels from the top down. A few
+    /// frames later, it doesn't have to wait for the GPU either.
+    fn take_snapshot(&mut self) -> Option<(u32, u32, Box<[u8]>)>;
+    /// gm8player: the graphics card and what's on it, for bug reports
+    fn describe(&self) -> String;
     fn stored_pixels(&self) -> Box<[u8]>;
     fn stored_zbuffer(&self) -> Box<[f32]>;
     fn set_stored(&mut self, rgba: Box<[u8]>, zbuf: Box<[f32]>, fb_w: u32, fb_h: u32);
@@ -491,7 +544,20 @@ pub trait RendererTrait {
         outline: bool,
     );
     fn draw_ellipse(&mut self, x: f64, y: f64, rad_x: f64, rad_y: f64, c1: i32, c2: i32, alpha: f64, outline: bool);
-    fn draw_roundrect(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, c1: i32, c2: i32, alpha: f64, outline: bool);
+    /// Corners are ellipses `corner_w` by `corner_h` in size, or as big as fits.
+    fn draw_roundrect(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        corner_w: f64,
+        corner_h: f64,
+        c1: i32,
+        c2: i32,
+        alpha: f64,
+        outline: bool,
+    );
     fn set_circle_precision(&mut self, prec: i32);
     fn get_circle_precision(&self) -> i32;
     fn reset_primitive_2d(&mut self, ptype: PrimitiveType, atlas_ref: Option<AtlasRef>);
@@ -517,7 +583,7 @@ pub trait RendererTrait {
     fn get_primitive_3d(&self) -> PrimitiveBuilder;
     fn set_primitive_3d(&mut self, prim: PrimitiveBuilder);
     fn extend_buffers(&self, buf: &mut VertexBuffer);
-    fn draw_buffers(&mut self, atlas_ref: Option<AtlasRef>, buf: &VertexBuffer);
+    fn draw_buffers(&mut self, atlas_ref: Option<AtlasRef>, buf: &mut VertexBuffer);
     fn clear_view(&mut self, colour: Colour, alpha: f64);
     fn clear_view_no_zbuf(&mut self, colour: Colour, alpha: f64);
     fn clear_zbuf(&mut self);
@@ -575,6 +641,15 @@ impl Renderer {
         })))
     }
 
+    /// gm8player: what GameMaker 8.2's Direct3D extensions add
+    pub fn direct3d(&mut self) -> &mut dyn direct3d::Direct3d {
+        self.0.direct3d()
+    }
+
+    pub fn direct3d_state(&self) -> &dyn direct3d::Direct3d {
+        self.0.direct3d_state()
+    }
+
     pub fn max_texture_size(&self) -> u32 {
         self.0.max_texture_size()
     }
@@ -622,6 +697,10 @@ impl Renderer {
 
     pub fn set_shader_texture(&mut self, location: i32, texture: Option<AtlasRef>) {
         self.0.set_shader_texture(location, texture)
+    }
+
+    pub fn set_studio(&mut self, studio: bool) {
+        self.0.set_studio(studio)
     }
 
     pub fn check_texture_id(&self, id: i32) -> bool {
@@ -744,17 +823,65 @@ impl Renderer {
 
     pub fn set_view(
         &mut self,
-        src_x: i32,
-        src_y: i32,
-        src_w: i32,
-        src_h: i32,
+        src_x: impl Into<f64>,
+        src_y: impl Into<f64>,
+        src_w: impl Into<f64>,
+        src_h: impl Into<f64>,
         src_angle: f64,
         port_x: i32,
         port_y: i32,
         port_w: i32,
         port_h: i32,
     ) {
-        self.0.set_view(src_x, src_y, src_w, src_h, src_angle, port_x, port_y, port_w, port_h)
+        self.0.set_view(
+            src_x.into(),
+            src_y.into(),
+            src_w.into(),
+            src_h.into(),
+            src_angle,
+            port_x,
+            port_y,
+            port_w,
+            port_h,
+        )
+    }
+
+    /// gm8player: draws one character of a text. In GameMaker: Studio, a character placed right between pixels shows
+    /// its left and upper ones there, unlike most sprites (gmsref's draw8).
+    pub fn draw_glyph(
+        &mut self,
+        texture: AtlasRef,
+        x: f64,
+        y: f64,
+        xscale: f64,
+        yscale: f64,
+        angle: f64,
+        colours: [i32; 4],
+        alpha: f64,
+        studio: bool,
+    ) {
+        if let Some((w, h)) = self.0.get_rect(texture).map(|rect| (rect.w, rect.h)) {
+            let left = if studio { -1.0 / 256.0 } else { 0.0 };
+            let [c1, c2, c3, c4] = colours;
+            self.0.draw_sprite_general(
+                texture,
+                left,
+                left,
+                w.into(),
+                h.into(),
+                x,
+                y,
+                xscale,
+                yscale,
+                angle,
+                c1,
+                c2,
+                c3,
+                c4,
+                alpha,
+                true,
+            )
+        }
     }
 
     pub fn draw_sprite_partial(
@@ -854,7 +981,20 @@ impl Renderer {
     }
 
     pub fn draw_roundrect(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, c1: i32, c2: i32, alpha: f64, outline: bool) {
-        self.0.draw_roundrect(x1, y1, x2, y2, c1, c2, alpha, outline)
+        self.0.draw_roundrect(x1, y1, x2, y2, 10.0, 10.0, c1, c2, alpha, outline)
+    }
+
+    /// gm8player: a roundrect with corners of the given size, for GameMaker: Studio's draw_roundrect_ext
+    pub fn draw_roundrect_ext(
+        &mut self,
+        (x1, y1, x2, y2): (f64, f64, f64, f64),
+        (corner_w, corner_h): (f64, f64),
+        c1: i32,
+        c2: i32,
+        alpha: f64,
+        outline: bool,
+    ) {
+        self.0.draw_roundrect(x1, y1, x2, y2, corner_w, corner_h, c1, c2, alpha, outline)
     }
 
     pub fn set_circle_precision(&mut self, prec: i32) {
@@ -921,8 +1061,13 @@ impl Renderer {
         self.0.extend_buffers(buf)
     }
 
-    pub fn draw_buffers(&mut self, atlas_ref: Option<AtlasRef>, buf: &VertexBuffer) {
+    pub fn draw_buffers(&mut self, atlas_ref: Option<AtlasRef>, buf: &mut VertexBuffer) {
         self.0.draw_buffers(atlas_ref, buf)
+    }
+
+    /// gm8player: a sprite's width and height
+    pub fn sprite_size(&self, atlas_ref: AtlasRef) -> (i32, i32) {
+        self.0.get_rect(atlas_ref).map_or((0, 0), |rect| (rect.w, rect.h))
     }
 
     pub fn dump_sprite(&self, atlas_ref: AtlasRef) -> Box<[u8]> {
@@ -939,6 +1084,21 @@ impl Renderer {
 
     pub fn get_pixels(&self, x: i32, y: i32, w: i32, h: i32) -> Box<[u8]> {
         self.0.get_pixels(x, y, w, h)
+    }
+
+    /// gm8player: see `RendererTrait::start_snapshot`
+    pub fn start_snapshot(&mut self, max_width: u32) {
+        self.0.start_snapshot(max_width)
+    }
+
+    /// gm8player: see `RendererTrait::take_snapshot`
+    pub fn take_snapshot(&mut self) -> Option<(u32, u32, Box<[u8]>)> {
+        self.0.take_snapshot()
+    }
+
+    /// gm8player: see `RendererTrait::describe`
+    pub fn describe(&self) -> String {
+        self.0.describe()
     }
 
     pub fn stored_pixels(&self) -> Box<[u8]> {

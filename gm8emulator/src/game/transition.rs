@@ -254,30 +254,14 @@ impl Game {
                             .room
                             .instance_list
                             .insert_dummy(Instance::new_dummy(game.assets.objects.get_asset(0).map(|x| x.as_ref())));
-                        game.execute(&instructions, &mut Context {
-                            this: dummy_instance,
-                            other: dummy_instance,
-                            arguments: [
-                                surf_old.into(),
-                                surf_new.into(),
-                                width.into(),
-                                height.into(),
-                                progress.into(),
-                                Default::default(),
-                                Default::default(),
-                                Default::default(),
-                                Default::default(),
-                                Default::default(),
-                                Default::default(),
-                                Default::default(),
-                                Default::default(),
-                                Default::default(),
-                                Default::default(),
-                                Default::default(),
-                            ],
-                            argument_count: 5,
-                            ..Default::default()
-                        })?;
+                        let mut args: [gml::Value; 16] = Default::default();
+                        let values: [gml::Value; 5] =
+                            [surf_old.into(), surf_new.into(), width.into(), height.into(), progress.into()];
+                        for (dest, value) in args.iter_mut().zip(values) {
+                            *dest = value;
+                        }
+                        let context = Context::with_single_instance(dummy_instance);
+                        game.execute_with_arguments(&instructions, &context, args, 5)?;
                         game.room.instance_list.remove_dummy(dummy_instance);
                     }
                 } else {

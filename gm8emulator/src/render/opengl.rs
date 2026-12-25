@@ -1,7 +1,8 @@
 use crate::{
     render::{
         atlas::{AtlasBuilder, AtlasRect, AtlasRef},
-        mat4mult, BlendType, Fog, Light, PrimitiveBuilder, PrimitiveShape, PrimitiveType, RendererOptions,
+        direct3d::{Direct3d, Fill},
+        mat4mult, placement, BlendType, Fog, Light, PrimitiveBuilder, PrimitiveShape, PrimitiveType, RendererOptions,
         RendererTrait, SavedTexture, Scaling, Vertex, VertexBuffer,
     },
     types::Colour,
@@ -10,11 +11,13 @@ use ramen::{connection::Connection, window::Window};
 use rect_packer::DensePacker;
 use std::{
     any::Any,
+    cell::Cell,
     collections::HashMap,
     f64::consts::PI,
     ffi::{CStr, CString},
-    mem::{offset_of, size_of},
+    mem::{offset_of, size_of, size_of_val},
     ptr,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 /// Auto-generated OpenGL bindings from gl_generator
@@ -24,28 +27,30 @@ pub mod gl {
 }
 use gl::types::{GLchar, GLenum, GLint, GLsizei, GLuint};
 
+mod direct3d;
+
 #[cfg(target_os = "windows")]
-mod wgl;
+pub(crate) mod wgl;
 #[cfg(target_os = "windows")]
 mod wgl_ffi;
 #[cfg(target_os = "windows")]
-use wgl as native_gl;
+pub(crate) use wgl as native_gl;
 #[cfg(all(unix, not(target_os = "android")))]
 pub mod glx;
 #[cfg(all(unix, not(target_os = "android")))]
-use glx as native_gl;
+pub(crate) use glx as native_gl;
 #[cfg(target_os = "android")]
-mod egl;
+pub(crate) mod egl;
 #[cfg(target_os = "android")]
-use egl as native_gl;
+pub(crate) use egl as native_gl;
 
 /// True when the renderer runs on OpenGL ES 3.0 (Android) rather than desktop OpenGL 3.3.
 /// The differences are small: a few functions don't exist there, and some formats must match exactly.
-const GLES: bool = cfg!(target_os = "android");
+pub(crate) const GLES: bool = cfg!(target_os = "android");
 
 /// Passes shader source to OpenGL. The shaders are written so they also compile as GLSL ES 3.00,
 /// they only need a different version line and default precisions there.
-unsafe fn set_shader_source(gl: &gl::Gl, shader: GLuint, source: &[u8]) {
+pub(crate) unsafe fn set_shader_source(gl: &gl::Gl, shader: GLuint, source: &[u8]) {
     if GLES {
         let text = std::str::from_utf8(source).unwrap_or("").trim_end_matches('\0');
         let body = text.strip_prefix("#version 330 core").unwrap_or(text);
@@ -172,7 +177,9 @@ impl Default for RenderState {
             view_matrix: identity_matrix.clone(),
             proj_matrix: identity_matrix.clone(),
             depth_test: false.into(),
-            write_depth: false,
+            // gm8player: Direct3D (and OpenGL) start with writing depths. With `false` here, a game's first
+            // d3d_set_zwriteenable(false) did nothing.
+            write_depth: true,
             culling: false,
             colour_mask: [true; 4],
             fog_enabled: GLBool::False,
@@ -198,10 +205,12 @@ impl Default for RenderState {
 }
 
 impl RenderState {
-    /// `viewport` is the current GL viewport (x, y, w, h).
-    fn update_matrix(&mut self, viewport: [GLint; 4]) {
-        let offset_x = 1.0 / f64::from(viewport[2]);
-        let offset_y = 1.0 / f64::from(viewport[3]);
+    /// `viewport` is the current GL viewport (x, y, w, h), and `studio` whether this is a GameMaker: Studio game.
+    fn update_matrix(&mut self, viewport: [GLint; 4], studio: bool) {
+        // how far to move everything right and down, in pixels
+        let (right, down) = if studio { STUDIO_NUDGE } else { (0.5, 0.5) };
+        let offset_x = 2.0 * right / f64::from(viewport[2]);
+        let offset_y = 2.0 * down / f64::from(viewport[3]);
         // build viewproj matrix
         #[rustfmt::skip]
             let viewproj = mat4mult(
@@ -220,6 +229,74 @@ impl RenderState {
 }
 
 
+/// gm8player: how far everything is moved right and down in GameMaker: Studio games, in pixels.
+///
+/// Studio takes Direct3D 9's half pixel out by itself, so its coordinates are already like OpenGL's: a sprite covers
+/// the pixels whose middles are inside it, however it's turned (gmsref's draw8). What's left is an edge right on
+/// pixels' middles, which Direct3D fills on the right and below (its top-left rule), and points and lines right
+/// between two pixels, which go to the left or upper one. Moving everything by the finest steps GPUs place vertices in
+/// gives both, whichever rule the GPU itself follows. It's further to the left than up because Direct3D's rule looks at
+/// left and right first: that's what decides for a slanted edge, such as one at 45 degrees. The fragment shader takes
+/// it out again for texture coordinates.
+const STUDIO_NUDGE: (f64, f64) = (-2.0 / 256.0, -1.0 / 256.0);
+
+/// gm8player: how much further than STUDIO_NUDGE lines and points are moved. Theirs is as far left as up, so that a line
+/// at 45 degrees right between pixels stays there.
+const STUDIO_LINE_NUDGE: (f64, f64) = (1.0 / 256.0, 0.0);
+
+/// gm8player: adds vertices to the queue. GameMaker: Studio keeps their alphas in 8 bits, in Direct3D's vertex colours.
+fn queue_vertices(queue: &mut Vec<Vertex>, vertices: &[Vertex], studio: bool) {
+    let start = queue.len();
+    queue.extend_from_slice(vertices);
+    if studio {
+        for vertex in &mut queue[start..] {
+            vertex.blend[3] = (vertex.blend[3] * 255.0).floor() / 255.0;
+        }
+    }
+}
+
+/// Shapes without a texture draw the white pixel. Having no texture coordinates tells the vertex shader so, as they
+/// keep their colours when textures aren't blended with them.
+fn mark_untextured(vertices: &mut [Vertex]) {
+    for vertex in vertices {
+        vertex.tex_coord = [f32::NAN; 2];
+    }
+}
+
+/// gm8player: a model's vertices in graphics memory. Sending them anew for every drawing took a third of the time in a
+/// game with large 3D scenes on a phone.
+struct ModelCopy {
+    array: GLuint,
+    buffer: GLuint,
+    /// Which frame it was last drawn in
+    used: u32,
+}
+
+/// The next `VertexBuffer`'s number
+static NEXT_NUMBER: AtomicU64 = AtomicU64::new(0);
+
+/// How many frames a model's copy is kept for without being drawn
+const COPY_KEPT: u32 = 600;
+
+/// Tells OpenGL where each part of a `Vertex` is, for the vertex array and the buffer that are bound
+unsafe fn set_vertex_format(gl: &gl::Gl) {
+    // layout (location = 0) in vec3 pos;
+    // layout (location = 1) in vec4 blend;
+    // layout (location = 2) in vec2 tex_coord;
+    // layout (location = 3) in vec3 normal;
+    // layout (location = 4) in vec4 atlas_xywh;
+    for (location, size, offset) in [
+        (0, 3, offset_of!(Vertex, pos)),
+        (1, 4, offset_of!(Vertex, blend)),
+        (2, 2, offset_of!(Vertex, tex_coord)),
+        (3, 3, offset_of!(Vertex, normal)),
+        (4, 4, offset_of!(Vertex, atlas_xywh)),
+    ] {
+        gl.EnableVertexAttribArray(location);
+        gl.VertexAttribPointer(location, size, gl::FLOAT, gl::FALSE, size_of::<Vertex>() as i32, offset as *const _);
+    }
+}
+
 /// gm8player: a GameMaker: Studio shader compiled for this renderer (see gms/shaders.rs)
 struct CustomShader {
     program: GLuint,
@@ -235,7 +312,16 @@ pub struct RendererImpl {
     imp: native_gl::PlatformImpl,
     gl: gl::Gl,
     //program: GLuint,
-    //vao: GLuint,
+    /// What's drawn only once, and how that's laid out
+    vertex_array: GLuint,
+    vertex_buffer: GLuint,
+    /// gm8player: another version of `program` for plain 2D drawing, and the program that's in use now
+    plain_program: GLuint,
+    current_program: Cell<GLuint>,
+    /// gm8player: models' vertices, by the numbers of their `VertexBuffer`s
+    model_copies: HashMap<u64, ModelCopy>,
+    /// gm8player: how many times the picture was shown
+    frames: u32,
     atlas_packers: Vec<DensePacker>,
     texture_ids: Vec<Option<GLuint>>,
     zbuf_ids: Vec<Option<GLuint>>,
@@ -277,6 +363,32 @@ pub struct RendererImpl {
     program: GLuint,
     custom_shaders: Vec<CustomShader>,
     custom_shader: Option<usize>,
+
+    /// gm8player: whether to draw the way GameMaker: Studio does (see STUDIO_NUDGE) instead of GameMaker 8
+    studio: bool,
+    /// gm8player: whether the matrix the GPU has now is the one for lines and points (see STUDIO_LINE_NUDGE)
+    line_matrix: bool,
+    /// gm8player: the small copy of a finished frame that `start_snapshot` makes
+    snapshot: Option<Snapshot>,
+
+    /// gm8player: what GameMaker 8.2's Direct3D extensions add, if the game has one
+    direct3d: Option<Box<direct3d::State>>,
+    /// The picture's size on the window, if it isn't the framebuffer's
+    region: Option<(u32, u32)>,
+    /// gm8player: the surface being drawn to, or None for the framebuffer
+    target: Option<AtlasRef>,
+    /// gm8player: whether the viewport has changed since the matrix was made, which has its size in it
+    matrix_outdated: bool,
+}
+
+/// gm8player: a small copy of a finished frame, on its way from the GPU to memory (see `RendererImpl::start_snapshot`)
+struct Snapshot {
+    texture: GLuint,
+    fbo: GLuint,
+    buffer: GLuint,
+    size: (GLint, GLint),
+    /// Whether there's a copy in `buffer` that hasn't been taken yet
+    waiting: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -289,7 +401,7 @@ struct Framebuffer {
 static VERTEX_SHADER_SOURCE: &[u8] = shader_file!("glsl/vertex.glsl");
 static FRAGMENT_SHADER_SOURCE: &[u8] = shader_file!("glsl/fragment.glsl");
 
-unsafe fn shader_info_log(gl: &gl::Gl, name: &str, id: GLuint) -> String {
+pub(crate) unsafe fn shader_info_log(gl: &gl::Gl, name: &str, id: GLuint) -> String {
     let mut info_len: GLint = 0;
     gl.GetShaderiv(id, gl::INFO_LOG_LENGTH, &mut info_len);
     let mut info = vec![0u8; info_len as usize];
@@ -300,6 +412,61 @@ unsafe fn shader_info_log(gl: &gl::Gl, name: &str, id: GLuint) -> String {
         name,
         std::str::from_utf8(&info).unwrap_or("<INVALID UTF-8>")
     )
+}
+
+/// gm8player: compiles a program that isn't OpenGMK's own
+unsafe fn build_program(gl: &gl::Gl, vertex: &str, fragment: &str) -> Result<GLuint, String> {
+    let compile = |kind: GLenum, name: &str, source: &str| -> Result<GLuint, String> {
+        let shader = gl.CreateShader(kind);
+        let source = format!("{}\0", source);
+        set_shader_source(gl, shader, source.as_bytes());
+        gl.CompileShader(shader);
+        let mut success = gl::FALSE as GLint;
+        gl.GetShaderiv(shader, gl::COMPILE_STATUS, &mut success);
+        if success != gl::TRUE as GLint {
+            let log = shader_info_log(gl, name, shader);
+            gl.DeleteShader(shader);
+            return Err(log)
+        }
+        Ok(shader)
+    };
+    let vertex = compile(gl::VERTEX_SHADER, "vertex", vertex)?;
+    let fragment = match compile(gl::FRAGMENT_SHADER, "fragment", fragment) {
+        Ok(shader) => shader,
+        Err(e) => {
+            gl.DeleteShader(vertex);
+            return Err(e)
+        },
+    };
+    let program = gl.CreateProgram();
+    gl.AttachShader(program, vertex);
+    gl.AttachShader(program, fragment);
+    // The same places as OpenGMK's own attributes (see gms/shaders.rs for the gm8p_ ones)
+    for (location, name) in [
+        (0, "in_Position"),
+        (1, "in_Colour"),
+        (2, "gm8p_tex_coord"),
+        (3, "in_Normal"),
+        (4, "gm8p_atlas_xywh"),
+    ] {
+        let name = CString::new(name).unwrap();
+        gl.BindAttribLocation(program, location, name.as_ptr());
+    }
+    gl.LinkProgram(program);
+    gl.DeleteShader(vertex);
+    gl.DeleteShader(fragment);
+    let mut success = gl::FALSE as GLint;
+    gl.GetProgramiv(program, gl::LINK_STATUS, &mut success);
+    if success != gl::TRUE as GLint {
+        let mut info_len: GLint = 0;
+        gl.GetProgramiv(program, gl::INFO_LOG_LENGTH, &mut info_len);
+        let mut info = vec![0u8; info_len.max(1) as usize];
+        gl.GetProgramInfoLog(program, info_len.max(1), ptr::null_mut(), info.as_mut_ptr().cast());
+        gl.DeleteProgram(program);
+        let end = info.iter().position(|&b| b == 0).unwrap_or(info.len());
+        return Err(format!("Failed to link shaders:\n{}", String::from_utf8_lossy(&info[..end])))
+    }
+    Ok(program)
 }
 
 fn make_view_matrix(x: f64, y: f64, z: f64, w: f64, h: f64, angle: f64) -> [f32; 16] {
@@ -349,9 +516,23 @@ impl VertexBuffer {
     pub fn swap_colour(&mut self, old: (i32, f64), new: (i32, f64)) {
         let old = split_colour(old.0, old.1);
         let new = split_colour(new.0, new.1);
+        if old == new {
+            return
+        }
+        self.number = None;
         for vert in self.points.iter_mut().chain(&mut self.lines).chain(&mut self.tris) {
             if vert.blend == old {
                 vert.blend = new;
+            }
+        }
+    }
+
+    /// gm8player: makes the vertices use the texture at this place in its atlas
+    fn set_atlas(&mut self, xywh: [f32; 4]) {
+        for vertices in [&mut self.points, &mut self.lines, &mut self.tris] {
+            // They always share one
+            if vertices.first().map_or(false, |v| v.atlas_xywh != xywh) {
+                vertices.iter_mut().for_each(|v| v.atlas_xywh = xywh);
             }
         }
     }
@@ -584,6 +765,8 @@ impl RendererImpl {
             gl.DeleteShader(vertex_shader);
             gl.DeleteShader(fragment_shader);
 
+            let plain_program = direct3d::plain_program(&gl, false, false)?;
+
             // set up vertex array
             let mut vao = 0;
             gl.GenVertexArrays(1, &mut vao);
@@ -611,56 +794,7 @@ impl RendererImpl {
             gl.GenBuffers(1, &mut commands_vbo);
             gl.BindBuffer(gl::ARRAY_BUFFER, commands_vbo);
 
-            // layout (location = 0) in vec3 pos;
-            // layout (location = 1) in vec4 blend;
-            // layout (location = 2) in vec2 tex_coord;
-            // layout (location = 3) in vec3 normal;
-            // layout (location = 4) in vec4 atlas_xywh;
-            gl.EnableVertexAttribArray(0);
-            gl.VertexAttribPointer(
-                0,
-                3,
-                gl::FLOAT,
-                gl::FALSE,
-                size_of::<Vertex>() as i32,
-                offset_of!(Vertex, pos) as *const _,
-            );
-            gl.EnableVertexAttribArray(1);
-            gl.VertexAttribPointer(
-                1,
-                4,
-                gl::FLOAT,
-                gl::FALSE,
-                size_of::<Vertex>() as i32,
-                offset_of!(Vertex, blend) as *const _,
-            );
-            gl.EnableVertexAttribArray(2);
-            gl.VertexAttribPointer(
-                2,
-                2,
-                gl::FLOAT,
-                gl::FALSE,
-                size_of::<Vertex>() as i32,
-                offset_of!(Vertex, tex_coord) as *const _,
-            );
-            gl.EnableVertexAttribArray(3);
-            gl.VertexAttribPointer(
-                3,
-                3,
-                gl::FLOAT,
-                gl::FALSE,
-                size_of::<Vertex>() as i32,
-                offset_of!(Vertex, normal) as *const _,
-            );
-            gl.EnableVertexAttribArray(4);
-            gl.VertexAttribPointer(
-                4,
-                4,
-                gl::FLOAT,
-                gl::FALSE,
-                size_of::<Vertex>() as i32,
-                offset_of!(Vertex, atlas_xywh) as *const _,
-            );
+            set_vertex_format(&gl);
 
             // Use program
             gl.UseProgram(program);
@@ -715,8 +849,12 @@ impl RendererImpl {
             let mut renderer = Self {
                 imp,
                 //program,
-                //vao,
-                //commands_vbo,
+                vertex_array: vao,
+                vertex_buffer: commands_vbo,
+                plain_program,
+                current_program: Cell::new(program),
+                model_copies: HashMap::new(),
+                frames: 0,
                 atlas_packers: vec![],
                 texture_ids: vec![],
                 zbuf_ids: vec![],
@@ -758,6 +896,14 @@ impl RendererImpl {
                 program,
                 custom_shaders: Vec::new(),
                 custom_shader: None,
+
+                studio: false,
+                line_matrix: false,
+                snapshot: None,
+                direct3d: None,
+                region: None,
+                target: None,
+                matrix_outdated: false,
 
                 gl,
             };
@@ -849,13 +995,54 @@ impl RendererImpl {
         assert_eq!(self.gl.GetError(), 0);
     }
 
+    /// gm8player: makes sure there's a `snapshot` of this size
+    unsafe fn prepare_snapshot(&mut self, size: (GLint, GLint)) {
+        if self.snapshot.as_ref().map_or(false, |s| s.size == size) {
+            return
+        }
+        if let Some(old) = self.snapshot.take() {
+            self.gl.DeleteFramebuffers(1, &old.fbo);
+            self.gl.DeleteTextures(1, &old.texture);
+            self.gl.DeleteBuffers(1, &old.buffer);
+        }
+        let mut new = Snapshot { texture: 0, fbo: 0, buffer: 0, size, waiting: false };
+        self.gl.GenTextures(1, &mut new.texture);
+        self.gl.BindTexture(gl::TEXTURE_2D, new.texture);
+        self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as _);
+        self.gl.TexImage2D(
+            gl::TEXTURE_2D,
+            0,
+            gl::RGBA as _,
+            size.0,
+            size.1,
+            0,
+            gl::RGBA,
+            gl::UNSIGNED_BYTE,
+            ptr::null(),
+        );
+        self.gl.GenFramebuffers(1, &mut new.fbo);
+        self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, new.fbo);
+        self.gl.FramebufferTexture2D(
+            gl::READ_FRAMEBUFFER,
+            gl::COLOR_ATTACHMENT0,
+            gl::TEXTURE_2D,
+            new.texture,
+            0,
+        );
+        self.gl.GenBuffers(1, &mut new.buffer);
+        self.gl.BindBuffer(gl::PIXEL_PACK_BUFFER, new.buffer);
+        self.gl.BufferData(gl::PIXEL_PACK_BUFFER, (size.0 * size.1 * 4) as _, ptr::null(), gl::STREAM_READ);
+        self.gl.BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
+        self.snapshot = Some(new);
+    }
+
     fn setup_frame(&mut self, clear_colour: Colour) {
         unsafe {
             // get framebuffer size
             self.gl.BindTexture(gl::TEXTURE_2D, self.framebuffer.texture);
             let (width, height) = self.bound_texture_size(self.framebuffer.texture);
             // set view
-            self.set_view(0, 0, width, height, 0.0, 0, 0, width, height);
+            self.set_view(0.0, 0.0, width.into(), height.into(), 0.0, 0, 0, width, height);
             // clear screen
             self.clear_view(clear_colour, 1.0);
         }
@@ -871,13 +1058,17 @@ impl RendererImpl {
     /// Updates the renderer state.
     /// Call this before doing any drawing.
     fn update_render_state(&mut self) {
-        if self.render_state_updated && self.queue_render_state != self.next_render_state {
+        if self.render_state_updated
+            && (self.matrix_outdated || self.queue_render_state != self.next_render_state)
+        {
             self.flush_queue();
             // update the viewproj matrix before doing any cloning
-            if self.queue_render_state.view_matrix != self.next_render_state.view_matrix
+            if self.matrix_outdated
+                || self.queue_render_state.view_matrix != self.next_render_state.view_matrix
                 || self.queue_render_state.proj_matrix != self.next_render_state.proj_matrix
             {
-                self.next_render_state.update_matrix(self.viewport);
+                self.next_render_state.update_matrix(self.viewport, self.studio);
+                self.matrix_outdated = false;
             }
 
             let mut old_render_state = self.next_render_state.clone();
@@ -898,8 +1089,7 @@ impl RendererImpl {
                     }
                 }
                 if old_render_state.blend_mode != blend_mode {
-                    let (src, dst) = blend_mode;
-                    self.gl.BlendFunc(src.into(), dst.into());
+                    self.apply_blend_mode(blend_mode);
                 }
                 if old_render_state.depth_test != depth_test {
                     if depth_test.into() {
@@ -932,7 +1122,52 @@ impl RendererImpl {
                 );
                 assert_eq!(self.gl.GetError(), 0);
             }
+            self.line_matrix = false;
         }
+    }
+
+    /// Alphas can have a way to blend of their own with GameMaker 8.2's extensions (gm8player)
+    fn apply_blend_mode(&self, (src, dst): (BlendType, BlendType)) {
+        unsafe {
+            match self.separate_alpha_blend() {
+                Some((alpha_src, alpha_dst)) => {
+                    self.gl.BlendFuncSeparate(src.into(), dst.into(), alpha_src.into(), alpha_dst.into())
+                },
+                None => self.gl.BlendFunc(src.into(), dst.into()),
+            }
+        }
+    }
+
+    /// gm8player: remembers where the viewport is now
+    fn viewport_set(&mut self, viewport: [GLint; 4]) {
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            self.matrix_outdated = true;
+            self.render_state_updated = true;
+        }
+    }
+
+    /// gm8player: gives the GPU the matrix that GameMaker: Studio's lines and points, or its other shapes, need
+    fn set_line_matrix(&mut self, lines: bool) {
+        let mut matrix = self.queue_render_state.viewproj_matrix;
+        if lines {
+            let right = 2.0 * STUDIO_LINE_NUDGE.0 / f64::from(self.viewport[2]);
+            let down = 2.0 * STUDIO_LINE_NUDGE.1 / f64::from(self.viewport[3]);
+            for row in matrix.chunks_exact_mut(4) {
+                row[0] += right as f32 * row[3];
+                row[1] -= down as f32 * row[3];
+            }
+        }
+        unsafe {
+            self.gl.BindBuffer(gl::UNIFORM_BUFFER, self.buf_state);
+            self.gl.BufferSubData(
+                gl::UNIFORM_BUFFER,
+                offset_of!(RenderState, viewproj_matrix) as _,
+                size_of::<[f32; 16]>() as _,
+                matrix.as_ptr().cast(),
+            );
+        }
+        self.line_matrix = lines;
     }
 
     fn setup_queue(&mut self, atlas_id: u32, queue_type: PrimitiveShape) {
@@ -944,15 +1179,34 @@ impl RendererImpl {
         }
     }
 
-    fn push_primitive(&mut self, builder: &PrimitiveBuilder) {
-        self.setup_queue(builder.get_atlas_id(), builder.get_shape());
-        self.vertex_queue.extend_from_slice(builder.get_vertices());
+    /// gm8player: where a shape's corner goes: a pixel further right and down in GameMaker: Studio
+    fn shape_point(&self, x: f64, y: f64) -> (f64, f64) {
+        if self.studio { (x + 1.0, y + 1.0) } else { (x, y) }
     }
 
-    fn draw_buffer(&mut self, atlas_id: u32, shape: PrimitiveShape, buffer: &[Vertex]) {
-        if buffer.is_empty() {
-            return
+    fn push_primitive(&mut self, builder: &PrimitiveBuilder) {
+        self.setup_queue(builder.get_atlas_id(), builder.get_shape());
+        let start = self.vertex_queue.len();
+        queue_vertices(&mut self.vertex_queue, builder.get_vertices(), self.studio);
+        if !builder.is_textured() && self.marks_untextured() {
+            mark_untextured(&mut self.vertex_queue[start..]);
         }
+    }
+
+    /// gm8player: whether vertices without a texture lose their coordinates (see `mark_untextured`). That's only done
+    /// when it matters, as shaders made for GameMaker 8.2 can use them. GameMaker: Studio's are told by it, too.
+    fn marks_untextured(&self) -> bool {
+        self.studio || !bool::from(self.next_render_state.texture_blend)
+    }
+
+    /// Sets everything for drawing something with a texture from this atlas
+    fn prepare_drawing(&mut self, atlas_id: u32, shape: PrimitiveShape) {
+        let lines = self.studio && !matches!(shape, PrimitiveShape::Triangle);
+        if lines != self.line_matrix {
+            self.set_line_matrix(lines);
+        }
+        self.prepare_direct3d(atlas_id, matches!(shape, PrimitiveShape::Point));
+        self.choose_program(self.is_plain());
 
         unsafe {
             // if something else broke check here just in case
@@ -965,7 +1219,134 @@ impl RendererImpl {
             let filter_mode = if self.queue_render_state.interpolate_pixels.into() { gl::LINEAR } else { gl::NEAREST };
             self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, filter_mode as _);
             self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, filter_mode as _);
+        }
+    }
 
+    /// gm8player: whether what's drawn next needs nothing that PLAIN's shaders leave out
+    fn is_plain(&self) -> bool {
+        let state = &self.queue_render_state;
+        [state.texture_repeat, state.fog_enabled, state.depth_test, state.lighting] == [GLBool::False; 4]
+            && state.texture_blend == GLBool::True
+            && self.direct3d.as_ref().map_or(true, |d| d.is_plain())
+    }
+
+    /// gm8player: switches to the program for what's drawn next: the game's own one, if it has set any
+    fn choose_program(&self, plain: bool) {
+        let program = match self.custom_shader {
+            Some(i) => Some(self.custom_shaders[i].program),
+            None => self.direct3d.as_ref().and_then(|d| d.program),
+        };
+        let program = program.unwrap_or(if plain { self.plain_program } else { self.program });
+        if self.current_program.replace(program) != program {
+            unsafe {
+                self.gl.UseProgram(program);
+            }
+        }
+    }
+
+    /// gm8player: draws a model from its copy in graphics memory, which is made if there isn't one. What all of a
+    /// model's vertices share comes from outside of it: their texture's place in the atlas, or that they have none.
+    fn draw_model_copy(&mut self, number: u64, buf: &VertexBuffer, atlas: AtlasRect, marked: bool) {
+        let array = match self.model_copies.get_mut(&number) {
+            Some(copy) => {
+                copy.used = self.frames;
+                copy.array
+            },
+            None => {
+                let copy = unsafe { self.copy_model(buf) };
+                let array = copy.array;
+                self.model_copies.insert(number, copy);
+                array
+            },
+        };
+        let mut start = 0;
+        for (shape, vertices) in [
+            (PrimitiveShape::Point, &buf.points),
+            (PrimitiveShape::Line, &buf.lines),
+            (PrimitiveShape::Triangle, &buf.tris),
+        ] {
+            let count = vertices.len() as GLsizei;
+            if count > 0 {
+                self.prepare_drawing(atlas.atlas_id, shape);
+                let [x, y, w, h]: [f32; 4] = atlas.into();
+                unsafe {
+                    self.gl.BindVertexArray(array);
+                    self.gl.VertexAttrib4f(4, x, y, w, h);
+                    if marked {
+                        self.gl.DisableVertexAttribArray(2);
+                        self.gl.VertexAttrib4f(2, f32::NAN, f32::NAN, 0.0, 1.0);
+                    }
+                    self.gl.DrawArrays(shape.into(), start, count);
+                    if marked {
+                        self.gl.EnableVertexAttribArray(2);
+                    }
+                    self.gl.BindVertexArray(self.vertex_array);
+                }
+            }
+            start += count;
+        }
+    }
+
+    unsafe fn copy_model(&self, buf: &VertexBuffer) -> ModelCopy {
+        let mut copy = ModelCopy { array: 0, buffer: 0, used: self.frames };
+        let parts = [&buf.points[..], &buf.lines, &buf.tris];
+        self.gl.GenVertexArrays(1, &mut copy.array);
+        self.gl.GenBuffers(1, &mut copy.buffer);
+        self.gl.BindVertexArray(copy.array);
+        self.gl.BindBuffer(gl::ARRAY_BUFFER, copy.buffer);
+        let size = parts.iter().map(|part| size_of_val(*part)).sum::<usize>();
+        self.gl.BufferData(gl::ARRAY_BUFFER, size as _, ptr::null(), gl::STATIC_DRAW);
+        let mut start = 0;
+        for part in parts.into_iter().filter(|part| !part.is_empty()) {
+            self.gl.BufferSubData(gl::ARRAY_BUFFER, start as _, size_of_val(part) as _, part.as_ptr().cast());
+            start += size_of_val(part);
+        }
+        set_vertex_format(&self.gl);
+        self.gl.DisableVertexAttribArray(4);
+        self.gl.BindVertexArray(self.vertex_array);
+        self.gl.BindBuffer(gl::ARRAY_BUFFER, self.vertex_buffer);
+        assert_eq!(self.gl.GetError(), 0);
+        copy
+    }
+
+    /// gm8player: deletes the copies of models that aren't drawn any more
+    fn forget_model_copies(&mut self) {
+        let (gl, frames) = (&self.gl, self.frames);
+        self.model_copies.retain(|_, copy| {
+            let kept = frames.wrapping_sub(copy.used) < COPY_KEPT;
+            if !kept {
+                unsafe {
+                    gl.DeleteVertexArrays(1, &copy.array);
+                    gl.DeleteBuffers(1, &copy.buffer);
+                }
+            }
+            kept
+        });
+    }
+
+    fn draw_buffer(&mut self, atlas_id: u32, shape: PrimitiveShape, buffer: &[Vertex]) {
+        if buffer.is_empty() {
+            return
+        }
+        // gm8player: triangles that GameMaker 8.2's extensions only show the edges or corners of
+        let corners;
+        let (shape, buffer) = match self.unusual_fill() {
+            Some(fill) if matches!(shape, PrimitiveShape::Triangle) => {
+                if fill == Fill::Points {
+                    (PrimitiveShape::Point, buffer)
+                } else {
+                    corners = buffer
+                        .chunks_exact(3)
+                        .flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]])
+                        .collect::<Vec<Vertex>>();
+                    (PrimitiveShape::Line, &corners[..])
+                }
+            },
+            _ => (shape, buffer),
+        };
+        self.prepare_drawing(atlas_id, shape);
+
+        unsafe {
             self.gl.BufferData(
                 gl::ARRAY_BUFFER,
                 (size_of::<Vertex>() * buffer.len()) as _,
@@ -990,6 +1371,14 @@ impl RendererImpl {
 
 impl RendererTrait for RendererImpl {
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn direct3d(&mut self) -> &mut dyn Direct3d {
+        self
+    }
+
+    fn direct3d_state(&self) -> &dyn Direct3d {
         self
     }
 
@@ -1206,56 +1595,7 @@ impl RendererTrait for RendererImpl {
     fn create_shader(&mut self, vertex: &str, fragment: &str) -> Result<usize, String> {
         unsafe {
             let gl = &self.gl;
-            let compile = |kind: GLenum, name: &str, source: &str| -> Result<GLuint, String> {
-                let shader = gl.CreateShader(kind);
-                let source = format!("{}\0", source);
-                set_shader_source(gl, shader, source.as_bytes());
-                gl.CompileShader(shader);
-                let mut success = gl::FALSE as GLint;
-                gl.GetShaderiv(shader, gl::COMPILE_STATUS, &mut success);
-                if success != gl::TRUE as GLint {
-                    let log = shader_info_log(gl, name, shader);
-                    gl.DeleteShader(shader);
-                    return Err(log)
-                }
-                Ok(shader)
-            };
-            let vertex = compile(gl::VERTEX_SHADER, "vertex", vertex)?;
-            let fragment = match compile(gl::FRAGMENT_SHADER, "fragment", fragment) {
-                Ok(shader) => shader,
-                Err(e) => {
-                    gl.DeleteShader(vertex);
-                    return Err(e)
-                },
-            };
-            let program = gl.CreateProgram();
-            gl.AttachShader(program, vertex);
-            gl.AttachShader(program, fragment);
-            // The same places as OpenGMK's own attributes (see gms/shaders.rs for the gm8p_ ones)
-            for (location, name) in [
-                (0, "in_Position"),
-                (1, "in_Colour"),
-                (2, "gm8p_tex_coord"),
-                (3, "in_Normal"),
-                (4, "gm8p_atlas_xywh"),
-            ] {
-                let name = CString::new(name).unwrap();
-                gl.BindAttribLocation(program, location, name.as_ptr());
-            }
-            gl.LinkProgram(program);
-            gl.DeleteShader(vertex);
-            gl.DeleteShader(fragment);
-            let mut success = gl::FALSE as GLint;
-            gl.GetProgramiv(program, gl::LINK_STATUS, &mut success);
-            if success != gl::TRUE as GLint {
-                let mut info_len: GLint = 0;
-                gl.GetProgramiv(program, gl::INFO_LOG_LENGTH, &mut info_len);
-                let mut info = vec![0u8; info_len.max(1) as usize];
-                gl.GetProgramInfoLog(program, info_len.max(1), ptr::null_mut(), info.as_mut_ptr().cast());
-                gl.DeleteProgram(program);
-                let end = info.iter().position(|&b| b == 0).unwrap_or(info.len());
-                return Err(format!("Failed to link shaders:\n{}", String::from_utf8_lossy(&info[..end])))
-            }
+            let program = build_program(gl, vertex, fragment)?;
 
             // The matrices come from OpenGMK's render state, which is at binding 1 (see `new`)
             let block = gl.GetUniformBlockIndex(program, b"RenderState\0".as_ptr().cast());
@@ -1288,7 +1628,7 @@ impl RendererTrait for RendererImpl {
             if let Some(&location) = names.get("gm_BaseTexture") {
                 gl.Uniform1i(location, 0);
             }
-            gl.UseProgram(self.custom_shader.map_or(self.program, |i| self.custom_shaders[i].program));
+            gl.UseProgram(self.current_program.get());
             match gl.GetError() {
                 0 => (),
                 err => {
@@ -1307,10 +1647,8 @@ impl RendererTrait for RendererImpl {
             // What's waiting was meant for the old shader
             self.flush_queue();
             self.custom_shader = shader;
-            let program = shader.map_or(self.program, |i| self.custom_shaders[i].program);
-            unsafe {
-                self.gl.UseProgram(program);
-            }
+            // Uniforms are set for the program that's in use
+            self.choose_program(false);
         }
     }
 
@@ -1394,6 +1732,7 @@ impl RendererTrait for RendererImpl {
     fn delete_sprite(&mut self, atlas_ref: AtlasRef) {
         // this only deletes sprites created with upload_sprite
         self.flush_queue();
+        self.release_target();
         if let Some(rect) = atlas_ref
             .0
             .try_into()
@@ -1554,6 +1893,7 @@ impl RendererTrait for RendererImpl {
 
     fn set_target(&mut self, atlas_ref: AtlasRef) {
         self.flush_queue();
+        self.release_target();
         if let Some((rect, Some(Some(fbo_id)))) =
             self.get_rect(atlas_ref).map(|rect| (rect, self.fbo_ids.get(rect.atlas_id as usize)))
         {
@@ -1562,16 +1902,19 @@ impl RendererTrait for RendererImpl {
                 self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, *fbo_id);
                 // set viewport here since set_view doesn't
                 self.gl.Viewport(x, y, w, h);
-                self.viewport = [x, y, w, h];
                 self.gl.Scissor(x, y, w, h);
                 assert_eq!(self.gl.GetError(), 0);
             }
-            self.set_view(x, y, w, h, 0.0, x, y, w, h);
+            self.target = Some(atlas_ref);
+            self.viewport_set([x, y, w, h]);
+            self.set_view(x.into(), y.into(), w.into(), h.into(), 0.0, x, y, w, h);
         }
     }
 
     fn reset_target(&mut self) {
         self.flush_queue();
+        self.release_target();
+        self.target = None;
         unsafe {
             self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, self.framebuffer.fbo);
 
@@ -1579,7 +1922,7 @@ impl RendererTrait for RendererImpl {
             self.gl.BindTexture(gl::TEXTURE_2D, self.framebuffer.texture);
             let (fb_width, fb_height) = self.bound_texture_size(self.framebuffer.texture);
             assert_eq!(self.gl.GetError(), 0);
-            self.set_view(0, 0, fb_width, fb_height, 0.0, 0, 0, fb_width, fb_height);
+            self.set_view(0.0, 0.0, fb_width.into(), fb_height.into(), 0.0, 0, 0, fb_width, fb_height);
         }
     }
 
@@ -1594,6 +1937,8 @@ impl RendererTrait for RendererImpl {
         mut width: i32,
         mut height: i32,
     ) {
+        // gm8player: what's waiting to be drawn may still use either of them as it is now
+        self.flush_queue();
         let (src_rect, dest_rect) = match (self.get_rect(src), self.get_rect(dest)) {
             (Some(src), Some(dest)) => (src, dest),
             _ => return,
@@ -1613,7 +1958,7 @@ impl RendererTrait for RendererImpl {
             width = src_rect.w - src_x;
         }
         if src_y + height > src_rect.h {
-            height = dest_rect.h - src_y;
+            height = src_rect.h - src_y;
         }
         if dest_x < 0 {
             src_x -= dest_x;
@@ -1845,6 +2190,91 @@ impl RendererTrait for RendererImpl {
             assert_eq!(self.gl.GetError(), 0);
             data.into_boxed_slice()
         }
+    }
+
+    fn start_snapshot(&mut self, max_width: u32) {
+        self.flush_queue();
+        unsafe {
+            self.gl.BindTexture(gl::TEXTURE_2D, self.framebuffer.texture);
+            let (width, height) = self.bound_texture_size(self.framebuffer.texture);
+            if width <= 0 || height <= 0 {
+                return
+            }
+            let small_width = width.min(max_width.max(1) as GLint);
+            let size = (small_width, (height * small_width / width).max(1));
+            self.prepare_snapshot(size);
+            let Some(snapshot) = &mut self.snapshot else { return };
+            let mut fb_old = 0;
+            self.gl.GetIntegerv(gl::DRAW_FRAMEBUFFER_BINDING, &mut fb_old);
+            // (The scissor test applies to copying too)
+            self.gl.Disable(gl::SCISSOR_TEST);
+            self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, self.framebuffer.fbo);
+            self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, snapshot.fbo);
+            self.gl.BlitFramebuffer(
+                0,
+                0,
+                width,
+                height,
+                0,
+                0,
+                size.0,
+                size.1,
+                gl::COLOR_BUFFER_BIT,
+                gl::LINEAR,
+            );
+            self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, fb_old as GLuint);
+            self.gl.Enable(gl::SCISSOR_TEST);
+            // Into a buffer on the GPU's side, so that nothing has to wait for it
+            self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, snapshot.fbo);
+            self.gl.BindBuffer(gl::PIXEL_PACK_BUFFER, snapshot.buffer);
+            self.gl.ReadPixels(0, 0, size.0, size.1, gl::RGBA, gl::UNSIGNED_BYTE, ptr::null_mut());
+            self.gl.BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
+            self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, self.framebuffer.fbo);
+            snapshot.waiting = true;
+            // Nothing the game needs depends on this, so an error only means there's no picture
+            if self.gl.GetError() != 0 {
+                snapshot.waiting = false;
+            }
+        }
+    }
+
+    fn take_snapshot(&mut self) -> Option<(u32, u32, Box<[u8]>)> {
+        let snapshot = self.snapshot.as_mut().filter(|s| s.waiting)?;
+        snapshot.waiting = false;
+        let (width, height) = snapshot.size;
+        let len = (width * height * 4) as usize;
+        unsafe {
+            self.gl.BindBuffer(gl::PIXEL_PACK_BUFFER, snapshot.buffer);
+            let data = self.gl.MapBufferRange(gl::PIXEL_PACK_BUFFER, 0, len as _, gl::MAP_READ_BIT);
+            let pixels = (!data.is_null()).then(|| {
+                let pixels = std::slice::from_raw_parts(data.cast::<u8>(), len).to_vec().into_boxed_slice();
+                self.gl.UnmapBuffer(gl::PIXEL_PACK_BUFFER);
+                pixels
+            });
+            self.gl.BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
+            self.gl.GetError();
+            Some((width as u32, height as u32, pixels?))
+        }
+    }
+
+    fn describe(&self) -> String {
+        let text = |name: GLenum| unsafe {
+            let text = self.gl.GetString(name);
+            if text.is_null() { "?".into() } else { CStr::from_ptr(text.cast()).to_string_lossy().into_owned() }
+        };
+        // Textures made from the game's own images are "stock"; the rest were made while it runs
+        let textures = self.texture_ids.iter().flatten().count();
+        let stock = (self.stock_atlas_count as usize).saturating_sub(2); // see where it's set
+        format!(
+            "{} / {} / {}; largest texture {}; {} textures, {} of them made since the start; {} images",
+            text(gl::RENDERER),
+            text(gl::VENDOR),
+            text(gl::VERSION),
+            self.max_texture_size(),
+            textures,
+            textures.saturating_sub(stock),
+            self.texture_rects.iter().flatten().count(),
+        )
     }
 
     fn stored_pixels(&self) -> Box<[u8]> {
@@ -2092,6 +2522,19 @@ impl RendererTrait for RendererImpl {
             .and_then(|o: &Option<AtlasRect>| o.as_ref())
     }
 
+    fn set_studio(&mut self, studio: bool) {
+        self.flush_queue();
+        self.studio = studio;
+        self.next_render_state.update_matrix(self.viewport, studio);
+        self.render_state_updated = true;
+        unsafe {
+            for program in [self.program, self.plain_program] {
+                direct3d::set_uniforms(&self.gl, program, &[("studio", studio.into())]);
+            }
+            assert_eq!(self.gl.GetError(), 0);
+        }
+    }
+
     fn draw_sprite_general(
         &mut self,
         texture: AtlasRef,
@@ -2128,10 +2571,12 @@ impl RendererTrait for RendererImpl {
         let height: f64 = yscale * f64::from(part_h);
         // calculate pre-rotation corner offsets from sprite origin
         // incl. subtraction 0.5 from left and top (GM does this in an attempt to combat the DX half-pixel offset)
+        // gm8player: GameMaker: Studio doesn't. Taken off before turning, it leaves gaps beside turned sprites.
+        let half = if self.studio { 0.0 } else { 0.5 };
         let (left, top): (f64, f64) = if use_origin {
-            (-width * f64::from(atlas_ref.origin_x) - 0.5, -height * f64::from(atlas_ref.origin_y) - 0.5)
+            (-width * f64::from(atlas_ref.origin_x) - half, -height * f64::from(atlas_ref.origin_y) - half)
         } else {
-            (-0.5, -0.5)
+            (-half, -half)
         };
         let right: f64 = left + width;
         let bottom: f64 = top + height;
@@ -2195,9 +2640,10 @@ impl RendererTrait for RendererImpl {
         let normal = [0.0, 0.0, 0.0];
         let depth = self.depth;
 
-        // correct for gm offset
+        // correct for gm offset (gm8player: GameMaker: Studio has none)
+        let half = if self.studio { 0.0 } else { 0.5 };
         let correct = |xoff, yoff| {
-            [(xoff-0.5) as f32, (yoff-0.5) as f32, depth]
+            [(xoff - half) as f32, (yoff - half) as f32, depth]
         };
 
         // push the vertices
@@ -2213,8 +2659,11 @@ impl RendererTrait for RendererImpl {
     fn draw_rectangle(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, colour: i32, alpha: f64) {
         let (x1, x2) = if x2 < x1 { (x2, x1) } else { (x1, x2) };
         let (y1, y2) = if y2 < y1 { (y2, y1) } else { (y1, y2) };
-        let x2 = if x2 == x2.floor() { x2 + 0.01 } else { x2 };
-        let y2 = if y2 == y2.floor() { y2 + 0.01 } else { y2 };
+        let (x2, y2) = if self.studio {
+            (x2 + 1.0, y2 + 1.0)
+        } else {
+            (if x2 == x2.floor() { x2 + 0.01 } else { x2 }, if y2 == y2.floor() { y2 + 0.01 } else { y2 })
+        };
         self.push_primitive(
             ShapeBuilder::new(false, self.white_pixel, alpha, self.depth)
                 .push_point(x1, y1, colour)
@@ -2228,6 +2677,18 @@ impl RendererTrait for RendererImpl {
     fn draw_rectangle_outline(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, colour: i32, alpha: f64) {
         let (x1, x2) = if x2 < x1 { (x2, x1) } else { (x1, x2) };
         let (y1, y2) = if y2 < y1 { (y2, y1) } else { (y1, y2) };
+        if self.studio {
+            // Four lines, which like any others don't reach the corners they start from, and a point in each corner.
+            // A pixel thick however the view is scaled. When half see-through, they show that the lower left and upper
+            // right corners are drawn twice, and the lower right one three times (gmsref's draw8 and view8).
+            for (x1, y1, x2, y2) in [(x1, y1, x2, y1), (x2, y1, x2, y2), (x1, y2, x2, y2), (x1, y1, x1, y2)] {
+                self.draw_line(x1, y1, x2, y2, None, colour, colour, alpha);
+            }
+            for (x, y) in [(x1, y1), (x2, y1), (x2, y2), (x1, y2)] {
+                self.draw_point(x, y, colour, alpha);
+            }
+            return
+        }
         let x2 = if x2 == x2.floor() { x2 + 0.01 } else { x2 };
         let y2 = if y2 == y2.floor() { y2 + 0.01 } else { y2 };
         self.push_primitive(
@@ -2257,6 +2718,8 @@ impl RendererTrait for RendererImpl {
         let (y1, y2) = if y2 < y1 { (y2, y1) } else { (y1, y2) };
         let x2 = if x2 == x2.floor() { x2 + 0.01 } else { x2 };
         let y2 = if y2 == y2.floor() { y2 + 0.01 } else { y2 };
+        // gm8player: GameMaker: Studio's outline runs just outside of what it fills, without its corners
+        let (x2, y2) = if self.studio { (x2 + 1.0, y2 + 1.0) } else { (x2, y2) };
         self.push_primitive(
             ShapeBuilder::new(outline, self.white_pixel, alpha, self.depth)
                 .push_point(x1, y1, c1)
@@ -2268,17 +2731,20 @@ impl RendererTrait for RendererImpl {
     }
 
     fn draw_point(&mut self, x: f64, y: f64, colour: i32, alpha: f64) {
+        let (x, y) = self.shape_point(x, y);
         self.setup_queue(self.white_pixel.atlas_id, PrimitiveShape::Point);
-        self.vertex_queue.push(Vertex {
+        let vertex = Vertex {
             pos: [x as f32, y as f32, self.depth],
             tex_coord: [f32::NAN; 2],
             blend: split_colour(colour, alpha),
             atlas_xywh: self.white_pixel.into(),
             normal: [0.0, 0.0, 0.0],
-        });
+        };
+        queue_vertices(&mut self.vertex_queue, &[vertex], self.studio);
     }
 
     fn draw_line(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, width: Option<f64>, c1: i32, c2: i32, alpha: f64) {
+        let ((x1, y1), (x2, y2)) = (self.shape_point(x1, y1), self.shape_point(x2, y2));
         if let Some(width) = width {
             let length = (x2 - x1).hypot(y2 - y1);
             // on the off chance that they're in different points but the length is still somehow 0, check length
@@ -2320,6 +2786,8 @@ impl RendererTrait for RendererImpl {
         alpha: f64,
         outline: bool,
     ) {
+        let ((x1, y1), (x2, y2), (x3, y3)) =
+            (self.shape_point(x1, y1), self.shape_point(x2, y2), self.shape_point(x3, y3));
         self.push_primitive(
             ShapeBuilder::new(outline, self.white_pixel, alpha, self.depth)
                 .push_point(x1, y1, c1)
@@ -2330,6 +2798,7 @@ impl RendererTrait for RendererImpl {
     }
 
     fn draw_ellipse(&mut self, x: f64, y: f64, rad_x: f64, rad_y: f64, c1: i32, c2: i32, alpha: f64, outline: bool) {
+        let (x, y) = self.shape_point(x, y);
         let mut builder = ShapeBuilder::new(outline, self.white_pixel, alpha, self.depth);
         if !outline {
             builder.push_point(x, y, c1);
@@ -2341,15 +2810,28 @@ impl RendererTrait for RendererImpl {
         self.push_primitive(builder.build());
     }
 
-    fn draw_roundrect(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, c1: i32, c2: i32, alpha: f64, outline: bool) {
+    fn draw_roundrect(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        corner_w: f64,
+        corner_h: f64,
+        c1: i32,
+        c2: i32,
+        alpha: f64,
+        outline: bool,
+    ) {
         let x2 = if x2 == x2.floor() { x2 + 0.01 } else { x2 };
         let y2 = if y2 == y2.floor() { y2 + 0.01 } else { y2 };
+        let ((x1, y1), (x2, y2)) = (self.shape_point(x1, y1), self.shape_point(x2, y2));
         let xcenter = (x1 + x2) / 2.0;
         let ycenter = (y1 + y2) / 2.0;
         let width = (x2 - x1).abs();
         let height = (y2 - y1).abs();
-        let rad_x = width.min(10.0) / 2.0;
-        let rad_y = height.min(10.0) / 2.0;
+        let rad_x = width.min(corner_w) / 2.0;
+        let rad_y = height.min(corner_h) / 2.0;
         let rect_half_w = (width / 2.0 - rad_x).max(0.0);
         let rect_half_h = (height / 2.0 - rad_y).max(0.0);
         let mut builder = ShapeBuilder::new(outline, self.white_pixel, alpha, self.depth);
@@ -2397,7 +2879,11 @@ impl RendererTrait for RendererImpl {
     fn draw_primitive_2d(&mut self) {
         // I would use push_primitive but that causes borrowing issues.
         self.setup_queue(self.primitive_2d.get_atlas_id(), self.primitive_2d.get_shape());
-        self.vertex_queue.extend_from_slice(self.primitive_2d.get_vertices());
+        let start = self.vertex_queue.len();
+        queue_vertices(&mut self.vertex_queue, self.primitive_2d.get_vertices(), self.studio);
+        if !self.primitive_2d.is_textured() && self.marks_untextured() {
+            mark_untextured(&mut self.vertex_queue[start..]);
+        }
     }
 
     fn get_primitive_2d(&self) -> PrimitiveBuilder {
@@ -2441,7 +2927,11 @@ impl RendererTrait for RendererImpl {
     fn draw_primitive_3d(&mut self) {
         // See draw_primitive_2d.
         self.setup_queue(self.primitive_3d.get_atlas_id(), self.primitive_3d.get_shape());
-        self.vertex_queue.extend_from_slice(self.primitive_3d.get_vertices());
+        let start = self.vertex_queue.len();
+        queue_vertices(&mut self.vertex_queue, self.primitive_3d.get_vertices(), self.studio);
+        if !self.primitive_3d.is_textured() && self.marks_untextured() {
+            mark_untextured(&mut self.vertex_queue[start..]);
+        }
     }
 
     fn get_primitive_3d(&self) -> PrimitiveBuilder {
@@ -2461,25 +2951,32 @@ impl RendererTrait for RendererImpl {
         }
     }
 
-    fn draw_buffers(&mut self, atlas_ref: Option<AtlasRef>, buf: &VertexBuffer) {
+    fn draw_buffers(&mut self, atlas_ref: Option<AtlasRef>, buf: &mut VertexBuffer) {
         // TODO: bench this method vs copying the buffer onto the draw queue
         self.flush_queue();
         self.update_render_state();
-        self.draw_buffer(
-            atlas_ref.and_then(|ar| self.get_rect(ar).copied()).unwrap_or(self.white_pixel).atlas_id,
-            PrimitiveShape::Point,
-            &buf.points,
-        );
-        self.draw_buffer(
-            atlas_ref.and_then(|ar| self.get_rect(ar).copied()).unwrap_or(self.white_pixel).atlas_id,
-            PrimitiveShape::Line,
-            &buf.lines,
-        );
-        self.draw_buffer(
-            atlas_ref.and_then(|ar| self.get_rect(ar).copied()).unwrap_or(self.white_pixel).atlas_id,
-            PrimitiveShape::Triangle,
-            &buf.tris,
-        );
+        let rect = atlas_ref.and_then(|ar| self.get_rect(ar).copied());
+        let atlas = rect.unwrap_or(self.white_pixel);
+        let marked = rect.is_none() && self.marks_untextured();
+        match buf.number {
+            Some(number) if self.unusual_fill().is_none() => return self.draw_model_copy(number, buf, atlas, marked),
+            Some(_) => (),
+            None => buf.number = Some(NEXT_NUMBER.fetch_add(1, Ordering::Relaxed)),
+        }
+        // gm8player: a model can be drawn with another texture than the time before
+        buf.set_atlas(atlas.into());
+        let unmarked = marked.then(|| buf.clone());
+        if unmarked.is_some() {
+            mark_untextured(&mut buf.points);
+            mark_untextured(&mut buf.lines);
+            mark_untextured(&mut buf.tris);
+        }
+        self.draw_buffer(atlas.atlas_id, PrimitiveShape::Point, &buf.points);
+        self.draw_buffer(atlas.atlas_id, PrimitiveShape::Line, &buf.lines);
+        self.draw_buffer(atlas.atlas_id, PrimitiveShape::Triangle, &buf.tris);
+        if let Some(unmarked) = unmarked {
+            *buf = unmarked;
+        }
     }
 
     fn get_alpha_blending(&self) -> bool {
@@ -2527,6 +3024,7 @@ impl RendererTrait for RendererImpl {
         // therefore, we need to apply the setting before every draw call
         self.next_render_state.interpolate_pixels = lerping.into();
         self.render_state_updated = true;
+        self.first_sampler_changed(None, Some(lerping));
     }
 
     fn get_texture_repeat(&self) -> bool {
@@ -2536,6 +3034,7 @@ impl RendererTrait for RendererImpl {
     fn set_texture_repeat(&mut self, repeat: bool) {
         self.next_render_state.texture_repeat = repeat.into();
         self.render_state_updated = true;
+        self.first_sampler_changed(Some(if repeat { [1, 1] } else { [3, 3] }), None);
     }
 
     /// Does anything that's queued to be done.
@@ -2605,10 +3104,10 @@ impl RendererTrait for RendererImpl {
 
     fn set_view(
         &mut self,
-        src_x: i32,
-        src_y: i32,
-        src_w: i32,
-        src_h: i32,
+        src_x: f64,
+        src_y: f64,
+        src_w: f64,
+        src_h: f64,
         src_angle: f64,
         port_x: i32,
         port_y: i32,
@@ -2627,25 +3126,29 @@ impl RendererTrait for RendererImpl {
             if port_x >= 0 && port_y >= 0 && port_w >= 0 && port_h >= 0 {
                 unsafe {
                     self.gl.Viewport(port_x, port_y, port_w, port_h);
-                    self.viewport = [port_x, port_y, port_w, port_h];
                     self.gl.Scissor(port_x, port_y, port_w, port_h);
                     assert_eq!(self.gl.GetError(), 0);
                 }
+                self.viewport_set([port_x, port_y, port_w, port_h]);
             }
         }
         if self.using_3d && self.perspective {
-            self.set_projection_perspective(src_x.into(), src_y.into(), src_w.into(), src_h.into(), src_angle);
+            self.set_projection_perspective(src_x, src_y, src_w, src_h, src_angle);
         } else {
-            self.set_projection_ortho(src_x.into(), src_y.into(), src_w.into(), src_h.into(), src_angle);
+            self.set_projection_ortho(src_x, src_y, src_w, src_h, src_angle);
         }
     }
 
     fn clear_view(&mut self, colour: Colour, alpha: f64) {
         self.flush_queue();
         self.unmask_colour();
+        let write_depth = self.queue_render_state.write_depth;
         unsafe {
             self.gl.ClearColor(colour.r as f32, colour.g as f32, colour.b as f32, alpha as f32);
+            // gm8player: unlike OpenGL, Direct3D clears depths even while drawing doesn't write them
+            self.gl.DepthMask(gl::TRUE);
             self.gl.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            self.gl.DepthMask(write_depth as _);
             assert_eq!(self.gl.GetError(), 0);
         }
         self.restore_colour_mask();
@@ -2664,10 +3167,7 @@ impl RendererTrait for RendererImpl {
 
     fn clear_zbuf(&mut self) {
         if self.using_3d {
-            self.flush_queue();
-            unsafe {
-                self.gl.Clear(gl::DEPTH_BUFFER_BIT);
-            }
+            self.clear_depth();
         }
     }
 
@@ -2713,6 +3213,7 @@ impl RendererTrait for RendererImpl {
     }
 
     fn set_culling(&mut self, culling: bool) {
+        self.own_culling_set();
         self.next_render_state.culling = culling;
         self.render_state_updated = true;
     }
@@ -2736,6 +3237,7 @@ impl RendererTrait for RendererImpl {
     }
 
     fn set_fog(&mut self, fog: Option<Fog>) {
+        self.own_fog_set();
         self.next_render_state.fog_enabled = fog.is_some().into();
         if let Some(fog) = fog {
             self.next_render_state.fog_colour = split_colour(fog.colour, 1.0);
@@ -2812,6 +3314,7 @@ impl RendererTrait for RendererImpl {
     }
 
     fn set_light(&mut self, id: usize, light: Light) {
+        self.own_light_set(id);
         match light {
             Light::Directional { direction, colour } => {
                 self.next_render_state.lights[id].is_point = false.into();
@@ -2837,10 +3340,17 @@ impl RendererTrait for RendererImpl {
             // Finish drawing frame
             self.flush_queue();
             self.unmask_colour();
+            self.frames = self.frames.wrapping_add(1);
+            if self.frames % 100 == 0 {
+                self.forget_model_copies();
+            }
 
             // Get framebuffer size
             self.gl.BindTexture(gl::TEXTURE_2D, self.framebuffer.texture);
             let (fb_width, fb_height) = self.bound_texture_size(self.framebuffer.texture);
+            // gm8player: GameMaker 8.2's extensions can make it another size than what it's shown as
+            let (shown_width, shown_height) =
+                self.region.map_or((fb_width, fb_height), |(w, h)| (w as GLint, h as GLint));
 
             // yeah i know but they need to be converted anyway
             let (window_width, window_height) = (window_width as i32, window_height as i32);
@@ -2849,35 +3359,11 @@ impl RendererTrait for RendererImpl {
             let scaling = if cfg!(target_os = "android") { Scaling::Aspect(1.0) } else { scaling };
 
             // Scaling
-            let (w_x, w_y, w_w, w_h) = match scaling {
-                Scaling::Fixed(scale) => {
-                    let w = (f64::from(fb_width) * scale) as i32;
-                    let h = (f64::from(fb_height) * scale) as i32;
-                    ((window_width - w) / 2, (window_height - h) / 2, w, h)
-                },
-                Scaling::Aspect(_) => {
-                    if fb_width > 0 && fb_height > 0 {
-                        let fixed_width = window_height * fb_width / fb_height;
-                        if fixed_width < window_width {
-                            // window is too wide
-                            ((window_width - fixed_width) / 2, 0, fixed_width, window_height)
-                        } else {
-                            // window is too tall
-                            let fixed_height = window_width * fb_height / fb_width;
-                            (0, (window_height - fixed_height) / 2, window_width, fixed_height)
-                        }
-                    } else {
-                        // can never be too careful
-                        (0, 0, fb_width, fb_height)
-                    }
-                },
-                Scaling::Full => (0, 0, window_width, window_height),
-            };
+            let fitted = placement((window_width, window_height), (shown_width, shown_height), scaling);
 
             // gm8player: on Android, zoomed as the player chose (see zoom.rs). The zoom works in the window's own
             // coordinates, down from the top like the touches; the blit counts up from the bottom, so it's flipped.
             // (The fitted picture is centred, so it's the same either way up.)
-            let fitted = (w_x, w_y, w_w, w_h);
             let place = || {
                 if cfg!(target_os = "android") {
                     let (x, y, w, h) = crate::zoom::apply(fitted);

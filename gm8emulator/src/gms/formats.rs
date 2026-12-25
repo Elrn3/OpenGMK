@@ -1,5 +1,6 @@
 //! Text formats GameMaker: Studio games use, mostly for save files: base64 (RFC 4648), MD5 (RFC 1321) and JSON
-//! (RFC 8259). Written for gm8player from the RFCs.
+//! (RFC 8259). SHA-1 (RFC 3174) and CRC-32 are here too, for GameMaker 8.2's extensions. Written for gm8player from
+//! the RFCs.
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -96,6 +97,70 @@ pub fn md5(data: &[u8]) -> [u8; 16] {
     digest
 }
 
+pub fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut message = data.to_vec();
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
+
+    let mut state: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    for block in message.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        for (word, bytes) in w.iter_mut().zip(block.chunks_exact(4)) {
+            *word = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = state;
+        for (i, word) in w.into_iter().enumerate() {
+            let (f, k) = match i / 20 {
+                0 => ((b & c) | (!b & d), 0x5a827999),
+                1 => (b ^ c ^ d, 0x6ed9eba1),
+                2 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdc),
+                _ => (b ^ c ^ d, 0xca62c1d6u32),
+            };
+            let next = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(word).wrapping_add(k);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = next;
+        }
+        for (sum, x) in state.iter_mut().zip([a, b, c, d, e]) {
+            *sum = sum.wrapping_add(x);
+        }
+    }
+    let mut digest = [0; 20];
+    for (out, word) in digest.chunks_exact_mut(4).zip(state) {
+        out.copy_from_slice(&word.to_be_bytes());
+    }
+    digest
+}
+
+const CRC_TABLE: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            c = if c & 1 != 0 { 0xedb88320 ^ (c >> 1) } else { c >> 1 };
+            bit += 1;
+        }
+        table[i] = c;
+        i += 1;
+    }
+    table
+};
+
+/// The checksum of zip files
+pub fn crc32(data: &[u8]) -> u32 {
+    !data.iter().fold(!0u32, |c, &b| CRC_TABLE[((c ^ u32::from(b)) & 0xff) as usize] ^ (c >> 8))
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
@@ -109,6 +174,61 @@ pub enum Json {
     Str(Vec<u8>),
     Array(Vec<Json>),
     Object(Vec<(Vec<u8>, Json)>),
+}
+
+impl Json {
+    /// What an object has under a key
+    pub fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Self::Object(pairs) => pairs.iter().find(|(k, _)| k == key.as_bytes()).map(|(_, value)| value),
+            _ => None,
+        }
+    }
+
+    /// What an array or an object has in a place
+    pub fn nth(&self, i: usize) -> Option<&Json> {
+        match self {
+            Self::Array(items) => items.get(i),
+            Self::Object(pairs) => pairs.get(i).map(|(_, value)| value),
+            _ => None,
+        }
+    }
+
+    /// What's in an array
+    pub fn items(&self) -> &[Json] {
+        match self {
+            Self::Array(items) => items,
+            _ => &[],
+        }
+    }
+
+    /// How many things an array or an object has
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Array(items) => items.len(),
+            Self::Object(pairs) => pairs.len(),
+            _ => 0,
+        }
+    }
+
+    pub fn number(&self) -> Option<f64> {
+        match self {
+            Self::Number(x) => Some(*x),
+            _ => None,
+        }
+    }
+
+    pub fn text(&self) -> Option<&[u8]> {
+        match self {
+            Self::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// A whole number that an object has under a key
+    pub fn index(&self, key: &str) -> Option<usize> {
+        self.get(key)?.number().filter(|&x| x >= 0.0).map(|x| x as usize)
+    }
 }
 
 pub fn json_parse(text: &[u8]) -> Result<Json, String> {
@@ -305,6 +425,15 @@ mod tests {
             hex(&md5(b"12345678901234567890123456789012345678901234567890123456789012345678901234567890")),
             "57edf4a22be3c955ac49da2e2107b67a"
         );
+    }
+
+    #[test]
+    fn sha1_and_crc32_known_values() {
+        assert_eq!(hex(&sha1(b"")), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+        assert_eq!(hex(&sha1(b"abc")), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        let long = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+        assert_eq!(hex(&sha1(long)), "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
+        assert_eq!(crc32(b"123456789"), 0xcbf43926);
     }
 
     #[test]

@@ -1,0 +1,15 @@
+[package]
+name = "minipc"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "A small 32-bit Windows PC without a JIT, just big enough to run the real exe of a GameMaker: Studio game"
+rust-version = "1.77"
+
+[dependencies]
+# Text in the PC's code page (Japanese Windows)
+encoding_rs = "0.8"
+
+[dev-dependencies]
+# For the example, which decodes the program's pictures like the player does
+image = { version = "0.25.6", features = ["bmp", "gif", "jpeg", "png"], default-features = false }

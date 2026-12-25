@@ -322,21 +322,16 @@ impl<'a> Iterator for Lexer<'a> {
                         Token::Operator(eq_combo)
                     } else if op == Operator::Divide && ch2 == b'*' {
                         // multi-line comments
+                        // gm8player: in GM8, the star that starts one can end it too, so "/*/" is a whole comment. The
+                        // final boss of the Delicious Level Design Contest (GM8.2) has its list of small games between
+                        // two of these, and players do get them: its Readme.txt lists fixes to some.
 
-                        self.iter.next();
-                        while let Some(&(_, ch)) = self.iter.peek() {
-                            match ch {
-                                b'*' => {
-                                    self.iter.next();
-                                    if let Some(&(_, b'/')) = self.iter.peek() {
-                                        self.iter.next();
-                                        break
-                                    }
-                                },
-                                _ => {
-                                    self.iter.next();
-                                },
+                        let mut star = false;
+                        while let Some((_, ch)) = self.iter.next() {
+                            if star && ch == b'/' {
+                                break
                             }
+                            star = ch == b'*';
                         }
                         return self.next()
                     } else if op == Operator::LessThan && ch2 == b'>' {
@@ -371,3 +366,20 @@ impl<'a> Iterator for Lexer<'a> {
 }
 
 // The lexer is intrinsically tested via the AST tests.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comments() {
+        let code = b"a /* b */ c /**/ d /*/ e /*/ f // g /* h\ni /* j /*/ k /* l";
+        let names: Vec<_> = Lexer::new(code)
+            .map(|token| match token {
+                Token::Identifier(name) => name[0] as char,
+                token => panic!("{:?}", token),
+            })
+            .collect();
+        assert_eq!(names, ['a', 'c', 'd', 'e', 'f', 'i', 'k']);
+    }
+}

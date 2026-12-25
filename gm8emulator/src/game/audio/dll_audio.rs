@@ -5,10 +5,14 @@
 pub mod decode;
 mod midi;
 mod rendered;
+pub mod tracker;
 pub mod voice;
 
 use self::{decode::Decoder, voice::{Voice, VoiceShared}};
-use super::mixer::MixerHandle;
+use super::{
+    effects::{Controls, Unit},
+    mixer::{MixerHandle, Place},
+};
 use std::{
     path::{Component, Path, PathBuf},
     sync::{
@@ -37,16 +41,44 @@ impl Output {
 
     /// Starts a voice and returns its id in the mixer, or `None` if nothing is played.
     pub fn start(&self, decoder: Decoder, in_channels: usize, shared: Arc<VoiceShared>) -> Option<u64> {
+        self.start_on(None, &[], decoder, in_channels, shared)
+    }
+
+    /// Starts a voice that goes through effects of its own and then through one of the mixer's buses.
+    pub fn start_on(
+        &self,
+        bus: Option<usize>,
+        effects: &[Arc<Controls>],
+        decoder: Decoder,
+        in_channels: usize,
+        shared: Arc<VoiceShared>,
+    ) -> Option<u64> {
         if !self.enabled {
             return None
         }
         let voice = Voice::new(decoder, in_channels, shared, self.rate, self.channels);
         let id = NEXT_VOICE_ID.fetch_add(1, Ordering::Relaxed);
-        self.mixer.add_external(voice, id).ok().map(|()| id)
+        crate::report::sound("start voice", false, id as i64);
+        let effects = effects.iter().map(|controls| (0, Unit::new(controls.clone(), self.rate.get()))).collect();
+        self.mixer.add_external(voice, id, bus, effects).ok().map(|()| id)
     }
 
     pub fn stop(&self, id: u64) {
+        crate::report::sound("stop voice", false, id as i64);
         let _ = self.mixer.stop_external(id);
+    }
+
+    /// Adds an effect after the ones that are already in a place. `id` is what `remove_effect` takes.
+    pub fn add_effect(&self, place: Place, controls: Arc<Controls>, id: u32) {
+        if self.enabled {
+            let _ = self.mixer.add_effect(place, Unit::new(controls, self.rate.get()), id);
+        }
+    }
+
+    pub fn remove_effect(&self, id: u32) {
+        if self.enabled {
+            let _ = self.mixer.remove_effect(id);
+        }
     }
 }
 

@@ -113,12 +113,15 @@ impl Game {
                 .room
                 .instance_list
                 .insert_dummy(Instance::new_dummy(self.assets.objects.get_asset(0).map(|x| x.as_ref())));
-            self.run_extension_function(
+            let result = self.run_extension_function(
                 self.extension_finalizers[i],
                 &mut gml::Context::with_single_instance(dummy_instance),
                 Default::default(),
                 0,
-            )?;
+            );
+            if let Err(error) = result {
+                self.runtime_error(error, |_| "end of an extension".into())?;
+            }
             self.room.instance_list.remove_dummy(dummy_instance);
         }
 
@@ -140,7 +143,11 @@ impl Game {
                             context.event_type = 11; // ev_trigger
                             context.event_number = trigger_id as _;
                             context.event_object = self.room.instance_list.get(handle).object_index.get();
-                            self.execute(&trigger.condition, &mut context)?;
+                            if let Err(error) = self.execute(&trigger.condition, &mut context) {
+                                self.runtime_error(error, |game| {
+                                    format!("condition of trigger {}", game.decode_str(trigger.name.as_ref()))
+                                })?;
+                            }
                             if context.return_value.is_truthy() {
                                 self.run_instance_event(gml::ev::TRIGGER, trigger_id, handle, handle, None)?;
                             }
@@ -444,17 +451,36 @@ impl Game {
 
     /// Runs all outside room, intersect boundary, and outside/intersect view events.
     pub fn run_bound_events(&mut self) -> gml::Result<()> {
-        fn instance_outside_rect(i: &Instance, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
-            i.bbox_right.get() < x1 || i.bbox_bottom.get() < y1 || i.bbox_left.get() > x2 || i.bbox_top.get() > y2
+        /// (left, top, right, bottom)
+        type Rect = (f64, f64, f64, f64);
+
+        fn instance_outside_rect(i: &Instance, (x1, y1, x2, y2): Rect) -> bool {
+            f64::from(i.bbox_right.get()) < x1
+                || f64::from(i.bbox_bottom.get()) < y1
+                || f64::from(i.bbox_left.get()) > x2
+                || f64::from(i.bbox_top.get()) > y2
         }
 
-        fn point_outside_rect(x: f64, y: f64, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
-            (x.floor() as i32) < x1 || (y.floor() as i32) < y1 || (x.ceil() as i32) > x2 || (y.ceil() as i32 > y2)
+        fn point_outside_rect(x: f64, y: f64, (x1, y1, x2, y2): Rect) -> bool {
+            f64::from(x.floor() as i32) < x1
+                || f64::from(y.floor() as i32) < y1
+                || f64::from(x.ceil() as i32) > x2
+                || f64::from(y.ceil() as i32) > y2
         }
 
-        fn instance_intersect_rect(i: &Instance, x1: i32, y1: i32, x2: i32, y2: i32) -> bool {
-            i.bbox_left.get() < x1 || i.bbox_top.get() < y1 || i.bbox_right.get() > x2 || i.bbox_bottom.get() > y2
+        fn instance_intersect_rect(i: &Instance, (x1, y1, x2, y2): Rect) -> bool {
+            f64::from(i.bbox_left.get()) < x1
+                || f64::from(i.bbox_top.get()) < y1
+                || f64::from(i.bbox_right.get()) > x2
+                || f64::from(i.bbox_bottom.get()) > y2
         }
+
+        fn view_rect(view: &crate::game::View) -> Rect {
+            let [x, y, w, h] = view.source();
+            (x, y, x + w, y + h)
+        }
+
+        let room: Rect = (0.0, 0.0, self.room.width.into(), self.room.height.into());
 
         // gm8player: GameMaker: Studio looks at every instance's bounding box, which for one without a mask is the
         // point where it is. It runs the outside room event only as an instance goes out, and the intersect boundary
@@ -473,7 +499,7 @@ impl Game {
 
                     if gms {
                         instance.update_bbox(mask);
-                        let outside = instance_outside_rect(instance, 0, 0, self.room.width, self.room.height);
+                        let outside = instance_outside_rect(instance, room);
                         let was_outside = instance.gms_outside.replace(outside);
                         if outside && !was_outside {
                             self.run_instance_event(gml::ev::OTHER, 0, handle, handle, None)?;
@@ -483,16 +509,9 @@ impl Game {
 
                     let outside = if mask.is_some() {
                         instance.update_bbox(mask);
-                        instance_outside_rect(instance, 0, 0, self.room.width, self.room.height)
+                        instance_outside_rect(instance, room)
                     } else {
-                        point_outside_rect(
-                            instance.x.get().into(),
-                            instance.y.get().into(),
-                            0,
-                            0,
-                            self.room.width,
-                            self.room.height,
-                        )
+                        point_outside_rect(instance.x.get().into(), instance.y.get().into(), room)
                     };
                     if outside {
                         self.run_instance_event(gml::ev::OTHER, 0, handle, handle, None)?;
@@ -514,19 +533,12 @@ impl Game {
 
                     let intersect = if gms {
                         instance.update_bbox(mask);
-                        instance_intersect_rect(instance, 0, 0, self.room.width, self.room.height)
+                        instance_intersect_rect(instance, room)
                     } else if mask.is_some() {
                         instance.update_bbox(mask);
-                        instance_intersect_rect(instance, 0, 0, self.room.width, self.room.height)
+                        instance_intersect_rect(instance, room)
                     } else {
-                        point_outside_rect(
-                            instance.x.get().into(),
-                            instance.y.get().into(),
-                            0,
-                            0,
-                            self.room.width,
-                            self.room.height,
-                        )
+                        point_outside_rect(instance.x.get().into(), instance.y.get().into(), room)
                     };
                     if intersect {
                         self.run_instance_event(gml::ev::OTHER, 1, handle, handle, None)?;
@@ -553,22 +565,9 @@ impl Game {
 
                         let outside = if mask.is_some() {
                             instance.update_bbox(mask);
-                            instance_outside_rect(
-                                instance,
-                                view.source_x,
-                                view.source_y,
-                                view.source_x + view.source_w,
-                                view.source_y + view.source_h,
-                            )
+                            instance_outside_rect(instance, view_rect(view))
                         } else {
-                            point_outside_rect(
-                                instance.x.get().into(),
-                                instance.y.get().into(),
-                                view.source_x,
-                                view.source_y,
-                                view.source_x + view.source_w,
-                                view.source_y + view.source_h,
-                            )
+                            point_outside_rect(instance.x.get().into(), instance.y.get().into(), view_rect(view))
                         };
                         if outside {
                             self.run_instance_event(gml::ev::OTHER, event_number, handle, handle, None)?;
@@ -594,22 +593,9 @@ impl Game {
 
                         let intersect = if mask.is_some() {
                             instance.update_bbox(mask);
-                            instance_intersect_rect(
-                                instance,
-                                view.source_x,
-                                view.source_y,
-                                view.source_x + view.source_w,
-                                view.source_y + view.source_h,
-                            )
+                            instance_intersect_rect(instance, view_rect(view))
                         } else {
-                            point_outside_rect(
-                                instance.x.get().into(),
-                                instance.y.get().into(),
-                                view.source_x,
-                                view.source_y,
-                                view.source_x + view.source_w,
-                                view.source_y + view.source_h,
-                            )
+                            point_outside_rect(instance.x.get().into(), instance.y.get().into(), view_rect(view))
                         };
                         if intersect {
                             self.run_instance_event(gml::ev::OTHER, event_number, handle, handle, None)?;

@@ -18,7 +18,7 @@
 //! An id looks like "GAME=<number picked when the game starts>:SND=<n>".
 //!
 //! Volume is taken as linear gain, and pan turns down the other side, as audiere (which bGM.exe plays with) does.
-//! MOD/IT/XM/S3M (tracker music) isn't supported: those files play nothing.
+//! IT and S3M files aren't supported: they play nothing.
 
 use super::{
     dll_audio::{decode::SoundData, read_file, voice::VoiceShared, Output},

@@ -15,9 +15,24 @@ fn epoch() -> PrimitiveDateTime {
     time::macros::date!(1899 - 12 - 30).midnight()
 }
 
+/// How far local time is ahead of UTC
+pub fn local_offset() -> UtcOffset {
+    // gm8player: on Android the time crate doesn't tell, as another thread could be changing the environment while it
+    // looks. Nothing in the app does, and Android's own library takes care of its other threads.
+    #[cfg(target_os = "android")]
+    {
+        let now = OffsetDateTime::now_utc().unix_timestamp() as libc::time_t;
+        let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
+        if unsafe { !libc::localtime_r(&now, local.as_mut_ptr()).is_null() } {
+            let seconds = unsafe { local.assume_init() }.tm_gmtoff as i32;
+            return UtcOffset::from_whole_seconds(seconds).unwrap_or(UtcOffset::UTC)
+        }
+    }
+    UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC)
+}
+
 fn now() -> time::OffsetDateTime {
-    OffsetDateTime::now_utc()
-        + time::Duration::seconds(UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC).whole_seconds().into())
+    OffsetDateTime::now_utc() + time::Duration::seconds(local_offset().whole_seconds().into())
 }
 
 pub fn now_as_nanos() -> u128 {
@@ -42,6 +57,35 @@ fn i32_to_month(m: i32) -> Option<time::Month> {
         12 => December,
         _ => return None,
     })
+}
+
+/// How many days a month has
+pub fn days_in_month(year: i32, month: i32) -> u32 {
+    i32_to_month(month).map_or(30, |month| time::util::days_in_month(month, year).into())
+}
+
+/// gm8player: how many days lie between two times
+pub fn days_apart((first, second): (Real, Real)) -> f64 {
+    (first.into_inner() - second.into_inner()).abs()
+}
+
+/// gm8player: -1, 0 or 1 if the first time is before, the same as or after the second. Less than a millisecond between
+/// them doesn't count, as in Delphi's CompareDateTime.
+pub fn compare(first: f64, second: f64) -> f64 {
+    if (first - second).abs() < 1.0 / 86400000.0 { 0.0 } else { (first - second).signum() }
+}
+
+/// gm8player: the same time of the same day some months later, or of the month's last day if it doesn't have that one
+pub fn add_months(datetime: Real, amount: i32) -> Real {
+    let date = DateTime::from(datetime);
+    let months = date.year() * 12 + date.month() as i32 - 1;
+    let months = months.saturating_add(amount);
+    let (year, month) = (months.div_euclid(12), months.rem_euclid(12) + 1);
+    let day = date.day().min(days_in_month(year, month));
+    match DateTime::from_ymd(year, month, day as i32) {
+        Some(date) => Real::from(date) + datetime.fract(),
+        None => datetime,
+    }
 }
 
 pub struct DateTime(PrimitiveDateTime);
@@ -129,6 +173,50 @@ impl DateTime {
 
     pub fn weekday(&self) -> u32 {
         self.0.weekday().number_from_sunday().into()
+    }
+
+    /// gm8player: the date as Windows writes it in a language by default (1041 is Japanese; the others the app speaks
+    /// or games ask for aren't told apart from English)
+    pub fn date_text(&self, language: u32) -> String {
+        let (year, month, day) = (self.year(), self.month(), self.day());
+        match language {
+            1041 => format!("{:04}/{:02}/{:02}", year, month, day),
+            _ => format!("{}/{}/{:04}", month, day, year),
+        }
+    }
+
+    /// gm8player: the time as Windows writes it in a language by default
+    pub fn time_text(&self, language: u32) -> String {
+        let (hour, minute, second) = (self.hour(), self.minute(), self.second());
+        match language {
+            1041 => format!("{}:{:02}:{:02}", hour, minute, second),
+            _ => {
+                let half = if hour < 12 { "AM" } else { "PM" };
+                format!("{}:{:02}:{:02} {}", (hour + 11) % 12 + 1, minute, second, half)
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn months_and_texts() {
+        let time = |y, mo, d, h, mi, s| Real::from(DateTime::from_ymdhms(y, mo, d, h, mi, s).unwrap());
+        let january = time(2024, 1, 31, 15, 4, 5);
+        let ymd = |x: Real| (DateTime::from(x).year(), DateTime::from(x).month(), DateTime::from(x).day());
+        assert_eq!(ymd(add_months(january, 1)), (2024, 2, 29));
+        assert_eq!(ymd(add_months(january, 13)), (2025, 2, 28));
+        assert_eq!(ymd(add_months(january, -2)), (2023, 11, 30));
+        assert_eq!(add_months(january, 12).fract(), january.fract());
+        let afternoon = DateTime::from_ymdhms(2024, 1, 31, 15, 4, 5).unwrap();
+        assert_eq!((afternoon.date_text(1041), afternoon.time_text(1041)), ("2024/01/31".into(), "15:04:05".into()));
+        assert_eq!((afternoon.date_text(1033), afternoon.time_text(1033)), ("1/31/2024".into(), "3:04:05 PM".into()));
+        let midnight = DateTime::from_hms(0, 7, 9).unwrap();
+        assert_eq!((midnight.time_text(1041), midnight.time_text(1033)), ("0:07:09".into(), "12:07:09 AM".into()));
+        assert_eq!((compare(1.0, 2.0), compare(2.0, 1.0), compare(1.0, 1.000000001)), (-1.0, 1.0, 0.0));
     }
 }
 

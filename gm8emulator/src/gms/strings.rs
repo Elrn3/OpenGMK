@@ -9,6 +9,7 @@ use crate::{
     game::Game,
     gml::{self, Context},
 };
+use minipc::windows::case_table;
 
 fn text(args: &[Var], i: usize) -> String {
     match args.get(i) {
@@ -285,7 +286,7 @@ fn change_case(c: u32, upper: bool) -> u32 {
         0xE0..=0xFC if upper && c != 0xF7 => 0x20,
         0..=0xFF => c,
         _ => {
-            let table: &[(u16, u16, u16, i32)] = if upper { &super::case_table::UPPER } else { &super::case_table::LOWER };
+            let table: &[(u16, u16, u16, i32)] = if upper { &case_table::UPPER } else { &case_table::LOWER };
             let i = table.partition_point(|&(_, end, _, _)| u32::from(end) < c);
             match table.get(i) {
                 Some(&(start, _, stride, delta))

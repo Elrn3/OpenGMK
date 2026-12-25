@@ -92,8 +92,59 @@ where
 }
 
 /// Converts a GML string into a valid filepath by replacing backslashes with file separators
+/// gm8player: folders of a Windows user are looked up (see game/user_folders.rs)
 pub fn to_path(path: &str) -> std::borrow::Cow<str> {
+    if let Some(real) = crate::game::user_folders::real(path) {
+        return real.to_string_lossy().into_owned().into()
+    }
     path.replace("\\", std::path::MAIN_SEPARATOR_STR).into()
+}
+
+/// The names of the files that fit a mask such as `data\*.ogg`, in the order Windows lists them in: alphabetical, with
+/// `.` and `..` first. Normal files are always among them. The attributes add others: 2 for hidden files, 4 for
+/// system files and 16 for folders.
+pub fn find(mask: &str, attributes: i32) -> Vec<String> {
+    let mask = to_path(mask);
+    let (folder, mask) = mask.split_at(mask.rfind(['/', std::path::MAIN_SEPARATOR]).map_or(0, |last| last + 1));
+    // `**` is the same as `*`, and `*.*` also finds names without a dot
+    let mut mask: Vec<char> = mask.chars().flat_map(char::to_uppercase).collect();
+    mask.dedup_by(|a, b| *a == '*' && *b == '*');
+    let upper = |name: &str| name.chars().flat_map(char::to_uppercase).collect::<Vec<_>>();
+
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(if folder.is_empty() { "." } else { folder }).into_iter().flatten().flatten() {
+        let (Ok(name), Ok(metadata)) = (entry.file_name().into_string(), std::fs::metadata(entry.path())) else {
+            continue
+        };
+        #[cfg(windows)]
+        let hidden = std::os::windows::fs::MetadataExt::file_attributes(&metadata) as i32 & 6;
+        #[cfg(not(windows))]
+        let hidden = 0;
+        let special = if metadata.is_dir() { hidden | 16 } else { hidden };
+        if special & !attributes == 0 && fits(&mask, &upper(&name)) {
+            names.push(name);
+        }
+    }
+    names.sort_by_cached_key(|name| upper(name));
+    let dots = [".", ".."].into_iter().filter(|name| attributes & 16 != 0 && fits(&mask, &upper(name)));
+    dots.map(String::from).chain(names).collect()
+}
+
+/// Whether a name fits a mask with `*` and `?`. Both are in upper case.
+fn fits(mask: &[char], name: &[char]) -> bool {
+    match (mask, name) {
+        ([], []) => true,
+        // Names without a dot fit too if only wildcards come after it
+        (['.', rest @ ..], []) => !rest.is_empty() && rest.iter().all(|c| matches!(c, '*' | '?')),
+        // ...but this is for those only
+        (['*', '.'], _) => !name.contains(&'.') || matches!(name, ['.'] | ['.', '.']),
+        (['*', rest @ ..], _) => fits(rest, name) || (!name.is_empty() && fits(mask, &name[1..])),
+        (['?', rest @ ..], [c, after @ ..]) if *c != '.' => fits(rest, after),
+        // There can be less than what the question marks stand for
+        (['?', rest @ ..], _) => fits(rest, name),
+        ([m, rest @ ..], [c, after @ ..]) => m == c && fits(rest, after),
+        _ => false,
+    }
 }
 
 impl TextHandle {
@@ -458,4 +509,22 @@ pub fn save_image<P: AsRef<Path>>(path: P, image: RgbaImage) -> Result<()> {
         image.save_with_format(path, ImageFormat::Bmp)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks() {
+        let fits = |mask: &str, name: &str| {
+            let upper = |s: &str| s.to_uppercase().chars().collect::<Vec<_>>();
+            super::fits(&upper(mask), &upper(name))
+        };
+        assert!(fits("*", "a.b") && fits("*.*", "a.b") && fits("*.*", "readme") && fits("*.*", ".."));
+        assert!(fits("*.OGG", "x.y.ogg") && !fits("*.ogg", "x.ogg2") && !fits("*.ogg", "ogg"));
+        assert!(fits("a?.txt", "ab.txt") && fits("a?.txt", "a.txt") && !fits("a?.txt", "abc.txt"));
+        assert!(fits("*.", "readme") && !fits("*.", "a.txt") && fits("*.", "."));
+        assert!(fits("[v1] é*", "[V1] ÉA") && !fits("", "a"));
+    }
 }

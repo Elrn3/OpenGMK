@@ -31,6 +31,25 @@ pub fn locate<F>(exe: &mut io::Cursor<&mut [u8]>, logger: Option<F>) -> io::Resu
 where
     F: Copy + Fn(&str),
 {
+    match read_settings(exe, logger)? {
+        Some(settings) => locate_with(exe, settings, logger),
+        None => Ok(None),
+    }
+}
+
+/// How a runner finds its game data
+pub struct Settings {
+    header_start: u32,
+    magic: Option<u32>,
+    xor_method: XorMethod,
+}
+
+/// Reads how the runner finds its game data from its code, if this is a standard gm8.1 runner. (The code of a runner
+/// packed with UPX isn't in its file, but the data is.)
+pub fn read_settings<F>(exe: &mut io::Cursor<&mut [u8]>, logger: Option<F>) -> io::Result<Option<Settings>>
+where
+    F: Copy + Fn(&str),
+{
     log!(logger, "Checking for standard GM8.1 format");
 
     // Verify size is large enough to do the following checks - otherwise it can't be this format
@@ -81,26 +100,36 @@ where
             _ => XorMethod::Normal,
         };
 
-        // Search for header
-        exe.set_position(header_start as u64);
-        match gm81_magic {
-            Some(n) => {
-                log!(logger, "Searching for GM8.1 magic number {} from position {}", n, header_start);
-                let found_header = seek_value(exe, n)?.is_some();
-                if !found_header {
-                    log!(logger, "Didn't find GM81 magic value (0x{:X}) before EOF, so giving up", n);
-                    return Ok(None)
-                }
-            },
-            None => {
-                exe.seek(SeekFrom::Current(8))?;
-            },
-        }
-
-        Ok(Some(xor_method))
+        Ok(Some(Settings { header_start, magic: gm81_magic, xor_method }))
     } else {
         Ok(None)
     }
+}
+
+/// Searches for the header of the game data, as the runner does
+pub fn locate_with<F>(
+    exe: &mut io::Cursor<&mut [u8]>,
+    settings: Settings,
+    logger: Option<F>,
+) -> io::Result<Option<XorMethod>>
+where
+    F: Copy + Fn(&str),
+{
+    exe.set_position(u64::from(settings.header_start));
+    match settings.magic {
+        Some(n) => {
+            log!(logger, "Searching for GM8.1 magic number {} from position {}", n, settings.header_start);
+            let found_header = seek_value(exe, n)?.is_some();
+            if !found_header {
+                log!(logger, "Didn't find GM81 magic value (0x{:X}) before EOF, so giving up", n);
+                return Ok(None)
+            }
+        },
+        None => {
+            exe.seek(SeekFrom::Current(8))?;
+        },
+    }
+    Ok(Some(settings.xor_method))
 }
 
 /// Check if this is a standard gm8.1 game by looking for the default header (last-resort method)

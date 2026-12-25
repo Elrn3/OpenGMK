@@ -17,8 +17,17 @@
 //!   GM8DEV_AUDIO_DUMP  file to write the mixed audio to (raw f32) instead of playing it
 //!   GM8DEV_TRACE       comma-separated names of GML functions whose calls are logged with their arguments and
 //!                      result, e.g. "room_goto,file_bin_read_byte"
+//!   GM8DEV_TRACE_FROM  the frame to start that at
 //!   GM8DEV_GOTO        "FRAME:ROOM" goes to a room (by name or number) at that frame, to test a part of a game
+//!                      (comma-separated for several, e.g. to come into the second room with what the first one made)
 //!   GM8DEV_GOTO_DROP   an object (by name) whose instances aren't taken along by GM8DEV_GOTO, e.g. the player
+//!   GM8DEV_RUN         "FRAME:GML" runs a line of GML at that frame, e.g. to start a stage as the game itself does
+//!                      (one on each line of the variable). The code can't see the variables of a GameMaker: Studio
+//!                      game: "FRAME:set global.NAME=NUMBER" and "FRAME:set OBJECT_NUMBER.NAME=NUMBER" set those
+//!   GM8DEV_DROP_EVENT  comma-separated "OBJECT:TYPE:NUMBER" events (as in the GML dump, e.g. "obj_player:4:7") that do
+//!                      nothing, e.g. what kills the player, to look at a whole fight. GameMaker 8 games only
+//!   GM8DEV_DRAW_ORDER  comma-separated frame numbers to list the instances at, in the order they are drawn in (from the back
+//!                      to the front), to find out why something is hidden
 //!   GM8DEV_DUMP_GML    file to write all of the game's GML to (scripts, events, timelines, creation code, with the
 //!                      positions of the room instances that have creation code), as the game's own bytes, to find
 //!                      out why a game misbehaves. Only for local debugging: the dump is the game author's work and
@@ -29,8 +38,20 @@
 //!                      separated by "|": the button's number (1 is the first; for show_question 1 is Yes and 2 No; 0
 //!                      closes the box without a button), or for get_string and get_integer the text typed. Boxes left
 //!                      without an answer get the first button, keeping any default text
+//!   GM8DEV_REPORT      comma-separated frame numbers to save a bug report at (see report.rs), as the player does in
+//!                      the app. The reports go to GM8DEV_REPORT_DIR (default: reports in the current directory)
+//!   GM8DEV_REPLAY      a bug report's folder to play back from the start, until where it was saved. The game's folder
+//!                      must be as it was then: scripts/replay-report.ps1 takes care of that. Another report is saved
+//!                      at the end, to compare with
+//!   GM8DEV_AS_ANDROID  if set, games are told what they're told on a phone: other folders, screen size and so on
+//!   GM8DEV_NO_LIMIT    if set, the Android app plays as fast as it can (on a PC, the option -l does that)
+//!   GM8DEV_PC          if set, GameMaker: Studio games are played by running their exe even if this could run their
+//!                      bytecode (see pc.rs), to see what the real runner does
 
-use crate::game::Game;
+use crate::{
+    game::Game,
+    report::{Input, Playing},
+};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::PathBuf,
@@ -61,9 +82,49 @@ static ANSWERS: Mutex<Option<VecDeque<String>>> = Mutex::new(None);
 /// GM8DEV_KEYS "box:+VK" / "box:-VK": keys pressed or let go of while the next pop-up box is up
 static BOX_KEYS: Mutex<Vec<(bool, u8)>> = Mutex::new(Vec::new());
 
-/// The keys pressed or let go of while this pop-up box was up (see BOX_KEYS)
-pub fn take_box_keys() -> Vec<(bool, u8)> {
-    BOX_KEYS.lock().map(|mut keys| std::mem::take(&mut *keys)).unwrap_or_default()
+/// The keys pressed or let go of while this pop-up box was up (see BOX_KEYS) come in with the next input
+pub fn press_box_keys() {
+    let keys = BOX_KEYS.lock().map(|mut keys| std::mem::take(&mut *keys)).unwrap_or_default();
+    queue(keys.into_iter().map(|(press, vk)| if press { Input::KeyDown(vk) } else { Input::KeyUp(vk) }));
+}
+
+/// What the test's script does, on its way to the game
+static INPUTS: Mutex<Vec<Input>> = Mutex::new(Vec::new());
+
+fn queue(inputs: impl IntoIterator<Item = Input>) {
+    if let Ok(mut queue) = INPUTS.lock() {
+        queue.extend(inputs);
+    }
+}
+
+/// What the test's script did since the last call. The game takes it in like what the player does.
+pub fn take_inputs() -> Vec<Input> {
+    INPUTS.lock().map(|mut inputs| std::mem::take(&mut *inputs)).unwrap_or_default()
+}
+
+/// GM8DEV_REPORT and GM8DEV_REPLAY: sets up bug reports (see report.rs) for the game in `exe`, whose contents are
+/// `data`. Call before the game is launched.
+pub fn init_reports(exe: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    let (reports, replay) = (std::env::var("GM8DEV_REPORT").ok(), std::env::var_os("GM8DEV_REPLAY"));
+    if reports.is_none() && replay.is_none() {
+        return Ok(())
+    }
+    let dir = std::env::var_os("GM8DEV_REPORT_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("reports"));
+    let folder = exe.canonicalize().ok().and_then(|path| Some(path.parent()?.file_name()?.to_string_lossy().into_owned()));
+    let settings = crate::report::Settings {
+        // The game's folder becomes the working directory later
+        dir: if dir.is_absolute() { dir } else { std::env::current_dir().unwrap_or_default().join(dir) },
+        game: folder.unwrap_or_default(),
+        about: format!("device: {}", std::env::consts::OS),
+        added: None,
+    };
+    crate::report::enable(settings, exe, data);
+    start_replay()
+}
+
+/// GM8DEV_REPLAY: plays a bug report back, if one is given. Call once the recorder is on.
+pub fn start_replay() -> Result<(), String> {
+    std::env::var_os("GM8DEV_REPLAY").map_or(Ok(()), |dir| crate::report::replay(std::path::Path::new(&dir)))
 }
 
 /// The answer to this pop-up box (GM8DEV_ANSWERS), if there is one left.
@@ -110,17 +171,31 @@ pub fn tracing() -> bool {
     matches!(TRACE.get(), Some(Some(_)))
 }
 
+/// The frame a traced call is made in, if it's to be logged: not before GM8DEV_TRACE_FROM, and at most 20000 lines
+fn traced_frame() -> Option<u64> {
+    static FROM: OnceLock<u64> = OnceLock::new();
+    let from = *FROM.get_or_init(|| std::env::var("GM8DEV_TRACE_FROM").ok().and_then(|f| f.parse().ok()).unwrap_or(0));
+    let frame = FRAME.load(Ordering::Relaxed) + 1;
+    (frame >= from && TRACE_LINES.fetch_add(1, Ordering::Relaxed) < 20_000).then_some(frame)
+}
+
 /// Logs a call to a GML function if it's one of those in GM8DEV_TRACE (at most 20000 lines).
 pub fn trace_call(address: usize, args: &[crate::gml::Value], result: &crate::gml::Result<crate::gml::Value>) {
     let Some(Some(map)) = TRACE.get() else { return };
     let Some(name) = map.get(&address) else { return };
-    if TRACE_LINES.fetch_add(1, Ordering::Relaxed) >= 20_000 {
-        return
-    }
-    let frame = FRAME.load(Ordering::Relaxed) + 1;
+    let Some(frame) = traced_frame() else { return };
     match result {
         Ok(v) => eprintln!("[trace] f{} {}{:?} = {:?}", frame, name, args, v),
         Err(e) => eprintln!("[trace] f{} {}{:?} = ERROR {}", frame, name, args, e),
+    }
+}
+
+/// In a test, logs what script or extension function an error comes out of: the innermost first, then the ones that
+/// called it (at most 200 lines).
+pub fn trace_error(error: &crate::gml::Error, name: impl FnOnce() -> Option<String>) {
+    static LINES: AtomicU64 = AtomicU64::new(0);
+    if config().is_some() && LINES.fetch_add(1, Ordering::Relaxed) < 200 {
+        eprintln!("[devtest] {} failed: {}", name().unwrap_or_default(), error);
     }
 }
 
@@ -140,11 +215,9 @@ pub fn trace_names() -> Option<&'static BTreeSet<String>> {
 
 /// Logs a call made by a GameMaker: Studio game's bytecode (at most 20000 lines, shared with `trace_call`)
 pub fn trace_gms_call(name: &str, args: &dyn std::fmt::Debug, result: &dyn std::fmt::Debug) {
-    if TRACE_LINES.fetch_add(1, Ordering::Relaxed) >= 20_000 {
-        return
+    if let Some(frame) = traced_frame() {
+        eprintln!("[trace] f{} {}{:?} = {:?}", frame, name, args, result);
     }
-    let frame = FRAME.load(Ordering::Relaxed) + 1;
-    eprintln!("[trace] f{} {}{:?} = {:?}", frame, name, args, result);
 }
 
 pub struct Config {
@@ -153,17 +226,6 @@ pub struct Config {
     exit_frame: Option<u64>,
     keys: BTreeMap<u64, Vec<Input>>,
     pub dummy_dlls: bool,
-}
-
-#[derive(Clone, Copy)]
-enum Input {
-    Key(bool, u8),
-    Mouse(bool, i8),
-    MouseMove(i32, i32),
-    /// The window is closed, like with its close button
-    Close,
-    /// Quit like the Android app does: Esc, then close the window
-    Quit,
 }
 
 static CONFIG: OnceLock<Option<Config>> = OnceLock::new();
@@ -180,6 +242,17 @@ pub fn dummy_dlls() -> bool {
 /// GM8DEV_EMULATE (or GM8DEV_DUMMY_DLLS): use the native DLL re-implementations even on Windows.
 pub fn emulate() -> bool {
     std::env::var_os("GM8DEV_EMULATE").is_some() || dummy_dlls()
+}
+
+/// GM8DEV_AS_ANDROID: answer games' questions about the system as the Android app does.
+pub fn as_android() -> bool {
+    static SET: OnceLock<bool> = OnceLock::new();
+    *SET.get_or_init(|| std::env::var_os("GM8DEV_AS_ANDROID").is_some())
+}
+
+/// GM8DEV_PC: play every GameMaker: Studio game by running its exe (see pc.rs), to compare with what gms.rs does.
+pub fn small_pc() -> bool {
+    std::env::var_os("GM8DEV_PC").is_some()
 }
 
 /// GM8DEV_DUMMY_AUDIO: only the known audio DLLs are replaced, other DLLs still run for real (Windows only).
@@ -217,10 +290,13 @@ fn load() -> Option<Config> {
         }
         let Ok(frame) = frame.trim().parse::<u64>() else { continue };
         let action = action.trim();
+        if action.eq_ignore_ascii_case("quit") {
+            // Like the Android app does
+            key_map.entry(frame).or_default().extend([Input::KeyDown(27), Input::KeyUp(27), Input::Close]);
+            continue
+        }
         let input = if action.eq_ignore_ascii_case("close") {
             Input::Close
-        } else if action.eq_ignore_ascii_case("quit") {
-            Input::Quit
         } else if let Some(pos) = action.strip_prefix('@') {
             let Some((x, y)) = pos.split_once(';') else { continue };
             let (Ok(x), Ok(y)) = (x.trim().parse(), y.trim().parse()) else { continue };
@@ -230,11 +306,13 @@ fn load() -> Option<Config> {
             let code = action.get(1..).unwrap_or_default();
             match code.strip_prefix(['M', 'm']) {
                 Some(button) => match button.parse() {
-                    Ok(button) => Input::Mouse(press, button),
+                    Ok(button) if press => Input::MouseDown(button),
+                    Ok(button) => Input::MouseUp(button),
                     Err(_) => continue,
                 },
                 None => match code.parse() {
-                    Ok(vk) => Input::Key(press, vk),
+                    Ok(vk) if press => Input::KeyDown(vk),
+                    Ok(vk) => Input::KeyUp(vk),
                     Err(_) => continue,
                 },
             }
@@ -261,6 +339,15 @@ pub fn log_audio_calls() -> bool {
     *LOG_AUDIO.get_or_init(|| std::env::var_os("GM8DEV_LOG_AUDIO").is_some())
 }
 
+/// Whether there's still room for DLL calls in a test's log
+pub fn logs_dll_calls() -> bool {
+    config().is_some() && DLL_CALLS_LOGGED.load(Ordering::Relaxed) < dll_calls_limit()
+}
+
+fn dll_calls_limit() -> u64 {
+    if log_audio_calls() { 20_000 } else { 300 }
+}
+
 /// Logs DLL calls (except the very chatty audio ones), capped to keep logs readable.
 pub fn log_dll_call(dll: &str, sym: &str, args: &[crate::gml::Value], result: &crate::gml::Result<crate::gml::Value>) {
     let name = std::path::Path::new(dll).file_name().and_then(|s| s.to_str()).unwrap_or(dll).to_ascii_lowercase();
@@ -268,8 +355,7 @@ pub fn log_dll_call(dll: &str, sym: &str, args: &[crate::gml::Value], result: &c
     if audio && !log_audio_calls() {
         return
     }
-    let limit = if log_audio_calls() { 20_000 } else { 300 };
-    if DLL_CALLS_LOGGED.fetch_add(1, Ordering::Relaxed) >= limit {
+    if DLL_CALLS_LOGGED.fetch_add(1, Ordering::Relaxed) >= dll_calls_limit() {
         return
     }
     let frame = FRAME.load(Ordering::Relaxed) + 1;
@@ -279,11 +365,22 @@ pub fn log_dll_call(dll: &str, sym: &str, args: &[crate::gml::Value], result: &c
     }
 }
 
-/// Call before processing a frame: applies scripted key presses/releases for that frame.
-pub fn before_frame(game: &mut Game) {
-    let Some(cfg) = config() else { return };
+/// Applies the scripted key presses and releases for the next frame.
+pub fn press_keys() {
     let next = FRAME.load(Ordering::Relaxed) + 1;
-    if let Some((frame, room)) = std::env::var("GM8DEV_GOTO").ok().as_deref().and_then(|s| s.split_once(':')) {
+    if let Some(inputs) = config().and_then(|config| config.keys.get(&next)) {
+        queue(inputs.iter().copied());
+    }
+}
+
+/// Call before processing a frame: does what the test's script wants in that frame.
+pub fn before_frame(game: &mut Game) {
+    if config().is_none() {
+        return
+    }
+    let next = FRAME.load(Ordering::Relaxed) + 1;
+    let goto = std::env::var("GM8DEV_GOTO").unwrap_or_default();
+    for (frame, room) in goto.split(',').filter_map(|s| s.split_once(':')) {
         if frame.trim().parse::<u64>().ok() == Some(next) {
             let name = room.trim().as_bytes();
             let id = room.trim().parse::<i32>().ok().or_else(|| {
@@ -311,42 +408,86 @@ pub fn before_frame(game: &mut Game) {
             }
         }
     }
-    if let Some(events) = cfg.keys.get(&next) {
-        for &input in events {
-            match input {
-                Input::Key(true, vk) => {
-                    game.input.button_press(vk, true);
-                    game.input.type_key(vk);
-                },
-                Input::Key(false, vk) => game.input.button_release(vk, true),
-                Input::Mouse(true, button) => game.input.mouse_press(button, true),
-                Input::Mouse(false, button) => game.input.mouse_release(button, true),
-                Input::MouseMove(x, y) => game.input.mouse_move_to((x, y)),
-                Input::Close => game.request_close(),
-                Input::Quit => {
-                    game.input.button_press(27, true);
-                    game.input.button_release(27, true);
-                    game.request_close();
-                },
-            }
-        }
+    let run = std::env::var("GM8DEV_RUN").unwrap_or_default();
+    for (_, code) in run.lines().filter_map(|s| s.split_once(':')).filter(|(f, _)| f.trim().parse() == Ok(next)) {
+        let instance = crate::instance::Instance::new_dummy(None);
+        let instance = game.room.instance_list.insert_dummy(instance);
+        let mut context = crate::gml::Context::with_single_instance(instance);
+        let result = match code.strip_prefix("set ").filter(|_| game.gms.is_some()) {
+            Some(code) => set_gms_variable(game, &mut context, code).map(|_| crate::gml::Value::default()),
+            None => game.compiler.compile(code.as_bytes()).map_err(|e| e.to_string()).and_then(|code| {
+                game.execute(&code, &mut context).map(|_| context.return_value).map_err(|e| e.to_string())
+            }),
+        };
+        game.room.instance_list.remove_dummy(instance);
+        eprintln!("[devtest] frame {}: {} -> {:?}", next, code, result);
     }
+    press_keys();
+}
+
+/// GM8DEV_RUN's "set global.NAME=NUMBER" and "set OBJECT_NUMBER.NAME=NUMBER" for GameMaker: Studio games
+fn set_gms_variable(game: &mut Game, context: &mut crate::gml::Context, code: &str) -> Result<(), String> {
+    let (place, value) = code.split_once('=').ok_or("no value")?;
+    let (target, name) = place.trim().split_once('.').ok_or("no dot in the variable's name")?;
+    let target = if target == "global" { crate::gml::GLOBAL } else { target.parse::<i32>().map_err(|e| e.to_string())? };
+    let value = crate::gms::vm::Var::Real(value.trim().parse().map_err(|e: std::num::ParseFloatError| e.to_string())?);
+    game.gms_set_named_var(context, target, name, value).map_err(|e| e.to_string())
 }
 
 /// Call after a frame has been processed. Returns true if the harness wants the game to exit.
 pub fn after_frame(game: &mut Game) -> bool {
+    if config().is_none() {
+        return false
+    }
+    if let Ok(frames) = std::env::var("GM8DEV_DRAW_ORDER") {
+        let frame = FRAME.load(Ordering::Relaxed) + 1;
+        if frames.split(',').any(|f| f.trim().parse() == Ok(frame)) {
+            list_draw_order(game, frame);
+        }
+    }
+    frame_done(game)
+}
+
+/// The same for any kind of game
+pub fn frame_done(game: &mut dyn Playing) -> bool {
     let Some(cfg) = config() else { return false };
     let frame = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
     if cfg.shots.contains(&frame) {
         save_shot(game, cfg, frame);
     }
+    if std::env::var("GM8DEV_REPORT").map_or(false, |frames| frames.split(',').any(|f| f.trim().parse() == Ok(frame))) {
+        // (Saved once the next frame is done)
+        crate::report::request();
+    }
     cfg.exit_frame.map_or(false, |exit| frame >= exit)
 }
 
-fn save_shot(game: &mut Game, cfg: &Config, frame: u64) {
-    game.renderer.flush_queue();
-    let (w, h) = (game.unscaled_width, game.unscaled_height);
-    let rgba = game.renderer.get_pixels(0, 0, w as _, h as _);
+/// GM8DEV_DRAW_ORDER: lists the active instances in the order they are drawn in
+fn list_draw_order(game: &Game, frame: u64) {
+    let list = &game.room.instance_list;
+    let mut iter = list.iter_by_drawing();
+    let mut place = 0;
+    while let Some(handle) = iter.next(list) {
+        let instance = list.get(handle);
+        let object = usize::try_from(instance.object_index.get()).ok().and_then(|i| game.assets.objects.get(i));
+        let name = object.and_then(|o| o.as_ref()).map_or("?".into(), |o| String::from_utf8_lossy(o.name.as_ref()).into_owned());
+        eprintln!(
+            "[order] f{} {} {} {} depth {} at {},{}{}",
+            frame,
+            place,
+            instance.id.get(),
+            name,
+            instance.depth.get(),
+            instance.x.get(),
+            instance.y.get(),
+            if instance.visible.get() { "" } else { " invisible" },
+        );
+        place += 1;
+    }
+}
+
+fn save_shot(game: &mut dyn Playing, cfg: &Config, frame: u64) {
+    let (w, h, rgba) = game.screen();
     let Some(mut image) = image::RgbaImage::from_vec(w, h, rgba.into()) else {
         eprintln!("[devtest] frame {}: could not build image {}x{}", frame, w, h);
         return
@@ -415,6 +556,33 @@ impl<S: udon::source::Source> udon::source::Source for AudioDump<S> {
     }
 }
 
+/// GM8DEV_DROP_EVENT: empties events of the game's objects (see the top of this file). Call before the assets are used.
+pub fn drop_events(assets: &mut gm8exe::GameAssets) {
+    let Ok(list) = std::env::var("GM8DEV_DROP_EVENT") else { return };
+    for item in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let mut parts = item.split(':');
+        let (name, kind, number) = (parts.next(), parts.next(), parts.next());
+        let event = assets
+            .objects
+            .iter_mut()
+            .flatten()
+            .find(|object| name.map_or(false, |name| &*object.name.0 == name.as_bytes()))
+            .and_then(|object| object.events.get_mut(kind?.parse::<usize>().ok()?))
+            .and_then(|events| Some((number?.parse::<u32>().ok()?, events)));
+        match event {
+            Some((number, events)) => {
+                // Emptied rather than removed, so that a parent's event doesn't run instead
+                match events.iter_mut().find(|(n, _)| *n == number) {
+                    Some((_, actions)) => actions.clear(),
+                    None => events.push((number, Vec::new())),
+                }
+                eprintln!("[devtest] dropped event {}", item);
+            },
+            None => eprintln!("[devtest] GM8DEV_DROP_EVENT: no event {}", item),
+        }
+    }
+}
+
 /// GM8DEV_DUMP_GML: writes all of the game's GML to a file (see the top of this file). Call before the assets are used.
 pub fn dump_gml(assets: &gm8exe::GameAssets) {
     use gm8exe::asset::CodeAction;
@@ -441,6 +609,45 @@ pub fn dump_gml(assets: &gm8exe::GameAssets) {
         }
     }
     let mut out = Vec::new();
+    for extension in &assets.extensions {
+        let _ = writeln!(out, "==== extension {} (folder {})", extension.name, extension.folder_name);
+        for file in extension.files.iter() {
+            let _ = writeln!(
+                out,
+                "--- file {} ({} bytes) starts with {} ends with {}",
+                file.name,
+                file.contents.len(),
+                file.initializer,
+                file.finalizer,
+            );
+            for constant in &file.consts {
+                let _ = writeln!(out, "const {} = {}", constant.name, constant.value);
+            }
+            for function in &file.functions {
+                use gm8exe::asset::extension::FunctionValueKind::GMString;
+                let kind = |is_string: bool| if is_string { "string" } else { "real" };
+                let arguments: Vec<_> = function
+                    .arg_types
+                    .iter()
+                    .take(function.arg_count.max(0) as usize)
+                    .map(|x| kind(*x == GMString))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "function {}({}) -> {} is {} ({} arguments)",
+                    function.name,
+                    arguments.join(", "),
+                    kind(function.return_type == GMString),
+                    function.external_name,
+                    function.arg_count,
+                );
+            }
+            if file.kind == gm8exe::asset::extension::FileKind::GmlScript {
+                out.extend_from_slice(&file.contents);
+                out.push(b'\n');
+            }
+        }
+    }
     for (i, script) in assets.scripts.iter().enumerate() {
         if let Some(script) = script {
             let _ = writeln!(out, "==== script {} {}", i, script.name);
@@ -450,7 +657,19 @@ pub fn dump_gml(assets: &gm8exe::GameAssets) {
     }
     for (i, object) in assets.objects.iter().enumerate() {
         if let Some(object) = object {
-            let _ = writeln!(out, "==== object {} {} (parent {})", i, object.name, object.parent_index);
+            let _ = writeln!(
+                out,
+                "==== object {} {} (parent {}) sprite {} mask {} depth {}{}{}{}",
+                i,
+                object.name,
+                object.parent_index,
+                object.sprite_index,
+                object.mask_index,
+                object.depth,
+                if object.visible { "" } else { " invisible" },
+                if object.persistent { " persistent" } else { "" },
+                if object.solid { " solid" } else { "" },
+            );
             for (event_type, events) in object.events.iter().enumerate() {
                 for (event_number, list) in events {
                     let _ = writeln!(out, "--- event {} {}", event_type, event_number);
@@ -470,7 +689,40 @@ pub fn dump_gml(assets: &gm8exe::GameAssets) {
     }
     for (i, room) in assets.rooms.iter().enumerate() {
         if let Some(room) = room {
-            let _ = writeln!(out, "==== room {} {}", i, room.name);
+            let _ = writeln!(
+                out,
+                "==== room {} {} ({}x{}, speed {}, colour {:?}, clear {}{})",
+                i, room.name, room.width, room.height, room.speed, room.bg_colour, room.clear_screen,
+                if room.persistent { ", persistent" } else { "" },
+            );
+            for (i, bg) in room.backgrounds.iter().enumerate().filter(|(_, bg)| bg.visible_on_start || bg.source_bg >= 0) {
+                let name = usize::try_from(bg.source_bg).ok().and_then(|at| assets.backgrounds.get(at)?.as_ref());
+                let _ = writeln!(
+                    out,
+                    "--- background {}: {} ({}x{}) visible {} foreground {} at {},{} tiled {},{} speed {},{} stretch {}",
+                    i,
+                    name.map_or("?".into(), |b| String::from_utf8_lossy(&b.name.0).into_owned()),
+                    name.map_or(0, |b| b.width),
+                    name.map_or(0, |b| b.height),
+                    bg.visible_on_start, bg.is_foreground, bg.xoffset, bg.yoffset, bg.tile_horz, bg.tile_vert,
+                    bg.hspeed, bg.vspeed, bg.stretch,
+                );
+            }
+            for (i, view) in room.views.iter().enumerate().filter(|(_, v)| room.views_enabled && v.visible) {
+                let _ = writeln!(
+                    out,
+                    "--- view {}: {},{} {}x{} -> {},{} {}x{} follows {}",
+                    i, view.source_x, view.source_y, view.source_w, view.source_h,
+                    view.port_x, view.port_y, view.port_w, view.port_h, view.following.target,
+                );
+            }
+            if !room.tiles.is_empty() {
+                let mut tiles: BTreeMap<(i32, i32), usize> = BTreeMap::new();
+                for tile in &room.tiles {
+                    *tiles.entry((tile.depth, tile.source_bg)).or_default() += 1;
+                }
+                let _ = writeln!(out, "--- tiles by (depth, background): {:?}", tiles);
+            }
             out.extend_from_slice(&room.creation_code.0);
             out.push(b'\n');
             // Where each object's instances are, to find places to test (blocks and other common ones counted only)

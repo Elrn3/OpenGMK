@@ -8,9 +8,11 @@
 
 use crate::{
     game::{Game, GetAsset},
-    gml,
+    gml::{
+        self, mappings::find_function_by_address, runtime::Instruction, Context, FunctionPtr, FunctionTryFromEnum, Value,
+    },
 };
-use std::sync::Mutex;
+use std::{rc::Rc, sync::Mutex};
 
 /// Messages of ignored errors that the front end hasn't taken yet (the Android app shows them briefly)
 static IGNORED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -28,14 +30,72 @@ impl Game {
             return Err(error)
         }
         let message = format!("{} ({})", error, place(self));
+        self.note_error(message);
+        Ok(())
+    }
+
+    /// Runs the creation code of a room or an instance. A mistake in it doesn't end the game either.
+    pub fn run_creation_code(
+        &mut self,
+        code: Result<Rc<[Instruction]>, String>,
+        context: &mut Context,
+        place: impl FnOnce(&Game) -> String,
+    ) -> gml::Result<()> {
+        let result = match code {
+            Ok(code) => self.execute(&code, context).map(|_| ()),
+            Err(message) => Err(gml::Error::FunctionError("compiler".into(), message)),
+        };
+        result.or_else(|error| self.runtime_error(error, place))
+    }
+
+    /// Handles an error that a built-in function has reported. GM8 shows it like the others, but then goes on with the
+    /// code, and the function gives 0. I Wanna Be The Guy: Remastered, for one, looks at error_occurred after
+    /// surface_set_target.
+    pub(crate) fn function_error<T: FunctionTryFromEnum>(
+        &mut self,
+        error: gml::Error,
+        function: &FunctionPtr<T>,
+    ) -> gml::Result<Value> {
+        match error {
+            // GM8 finds this one when it compiles the code, so none of that runs
+            gml::Error::WrongArgumentCount(..) => Err(error),
+            gml::Error::FunctionError(..) => self.goes_on_after(error),
+            _ if !self.ignore_errors || self.abort_on_errors => Err(error),
+            _ => {
+                let name = find_function_by_address(function).map_or("", |(_, name)| name);
+                self.goes_on_after(gml::Error::FunctionError(name.into(), error.to_string()))
+            },
+        }
+    }
+
+    /// Handles an error after which GM8 goes on with the next statement, once the player has ignored it: one that the
+    /// game shows itself, or a mistake in code that it has compiled. The function that made it gives 0.
+    pub fn goes_on_after(&mut self, error: gml::Error) -> gml::Result<Value> {
+        if !self.ignore_errors || self.abort_on_errors {
+            return Err(error)
+        }
+        self.note_error(error.to_string());
+        Ok(Default::default())
+    }
+
+    /// Lets the game know of an error through its variables, and the front end too unless the game has turned the
+    /// messages off (GM8.2's error_set_enabled)
+    fn note_error(&mut self, message: String) {
         eprintln!("ERROR (ignored, as GM8 allows): {}", message);
+        self.error_occurred = true;
+        self.error_last = match self.encode_str_maybe(&message) {
+            Some(bytes) => bytes.into_owned().into(),
+            None => message.as_str().into(),
+        };
+        if !self.gm82.core.show_errors {
+            return
+        }
         if let Ok(mut ignored) = IGNORED.lock() {
             // A game can make the same error every frame: keep only a few for the front end
             if ignored.len() < 10 {
                 ignored.push(message);
             }
         }
-        Ok(())
     }
 
     /// Describes an action like GM8's error messages do, e.g. "action 2 of the Step event of object player".

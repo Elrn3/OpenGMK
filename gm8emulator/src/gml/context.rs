@@ -24,14 +24,6 @@ pub struct Context {
     /// self.object_index, as the event could have been inherited from a parent object
     pub event_object: ID,
 
-    /// Arguments passed to scripts and such. There are always 16 arguments in a Context,
-    /// regardless of argument_count. The extra ones can be written and read under some circumstances.
-    pub arguments: [Value; 16],
-
-    /// Number of initialized arguments
-    /// May only be 0-16 usually, but could theoretically go up to u32::max in corrupted gamedata
-    pub argument_count: usize,
-
     /// Local variables specific to this context
     pub locals: DummyFieldHolder,
 
@@ -46,16 +38,23 @@ impl Context {
         Self { this: handle, other: handle, ..Default::default() }
     }
 
-    /// Creates a new context with some given arguments and a default `locals` map,
-    /// and all other values copied from another context.
+    /// Creates a new context with a default `locals` map, and all other values copied from another context.
     #[inline(always)]
-    pub fn copy_with_args(context: &Self, arguments: [Value; 16], argument_count: usize) -> Self {
-        Self {
-            arguments,
-            argument_count,
-            locals: DummyFieldHolder::new(),
-            return_value: Default::default(),
-            ..*context
-        }
+    pub fn for_call(context: &Self) -> Self {
+        Self { locals: DummyFieldHolder::new(), return_value: Default::default(), ..*context }
     }
+}
+
+/// gm8player: the arguments passed to the script (or the action with arguments) that is running. As in GM8, the whole
+/// game has one set of them, so an event that a script sets off sees the script's arguments. The code_compile
+/// functions of GM8.2's core extension count on that. (Upstream has a set in each Context.)
+#[derive(Default)]
+pub struct Arguments {
+    /// There are always 16 arguments, regardless of `count`. The extra ones can be written and read under some
+    /// circumstances.
+    pub values: [Value; 16],
+
+    /// Number of initialized arguments
+    /// May only be 0-16 usually, but could theoretically go up to u32::max in corrupted gamedata
+    pub count: usize,
 }

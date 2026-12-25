@@ -376,12 +376,12 @@ impl Game {
                     GmlBody::StateFunction(f) => f.0(self, &arg_values[..args.len()])?,
                     GmlBody::RoutineFunction(f) => f.0(self, &arg_values[..args.len()])?,
                     GmlBody::ValueFunction(f) => f.0(&arg_values[..args.len()])?,
-                    GmlBody::Code(code) => {
-                        context.arguments = arg_values;
-                        context.argument_count = args.len();
+                    // Code without arguments of its own sees those of the script that set the event off, if any
+                    GmlBody::Code(code) if args.is_empty() => {
                         self.execute(code, &mut context)?;
                         context.return_value
                     },
+                    GmlBody::Code(code) => self.execute_with_arguments(code, &context, arg_values, args.len())?,
                 };
             },
             Some(i) if i < 0 => (),
@@ -401,12 +401,11 @@ impl Game {
                         GmlBody::StateFunction(f) => f.0(self, &arg_values[..args.len()])?,
                         GmlBody::RoutineFunction(f) => f.0(self, &arg_values[..args.len()])?,
                         GmlBody::ValueFunction(f) => f.0(&arg_values[..args.len()])?,
-                        GmlBody::Code(code) => {
-                            context.arguments = arg_values;
-                            context.argument_count = args.len();
+                        GmlBody::Code(code) if args.is_empty() => {
                             self.execute(code, &mut context)?;
                             context.return_value.clone()
                         },
+                        GmlBody::Code(code) => self.execute_with_arguments(code, &context, arg_values, args.len())?,
                     };
                 }
             },

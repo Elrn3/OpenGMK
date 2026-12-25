@@ -13,6 +13,7 @@ use std::rc::Rc;
 use crate::{
     game::Game,
     math::Real,
+    report,
     types::Colour,
     gml::{self, ev, mappings, Context, Value},
 };
@@ -55,6 +56,7 @@ pub struct State {
     /// by list, a mark for each of its values. Maps and lists with nothing marked aren't here.
     pub map_marks: std::collections::HashMap<i32, Vec<(crate::gml::Value, super::ds::Mark)>>,
     pub list_marks: std::collections::HashMap<i32, Vec<super::ds::Mark>>,
+    pub web: super::web::State,
     /// The slots of the queues that have had a value (see ds.rs)
     pub queue_slots: std::collections::HashMap<i32, super::ds::QueueSlots>,
 }
@@ -76,8 +78,11 @@ pub fn find(name: &str) -> Option<Function> {
         super::buffer::find(name).or_else(|| super::random::find(name)).or_else(|| super::maths::find(name))
             .or_else(|| super::strings::find(name))
             .or_else(|| super::collision::find(name))
+            .or_else(|| super::colours::find(name))
+            .or_else(|| super::actions::find(name))
             .or_else(|| super::ds::find(name))
             .or_else(|| super::ini::find(name))
+            .or_else(|| super::web::find(name))
     {
         return Some(function)
     }
@@ -118,6 +123,10 @@ pub fn find(name: &str) -> Option<Function> {
         "instance_destroy" => instance_destroy,
         "array_create" => array_create,
         "array_copy" => array_copy,
+        "array_set" => array_set,
+        "array_set_2D" => array_set_2d,
+        "array_get" => array_get,
+        "array_get_2D" => array_get_2d,
         "angle_difference" => angle_difference,
         "get_timer" => get_timer,
         "point_in_rectangle" => point_in_rectangle,
@@ -154,11 +163,17 @@ pub fn find(name: &str) -> Option<Function> {
         "file_bin_open" => file_bin_open,
         "file_copy" => file_copy,
 
+        // path_scale is the instance's variable here
+        "path_rescale" => path_rescale,
 
         // Drawing: surfaces and the application surface, and shaders (see gms/shaders.rs)
         "draw_enable_alphablend" => draw_enable_alphablend,
+        "draw_roundrect_ext" => draw_roundrect_ext,
+        "draw_roundrect_color_ext" | "draw_roundrect_colour_ext" => draw_roundrect_colour_ext,
         "surface_set_target" => surface_set_target,
         "surface_reset_target" => surface_reset_target,
+        "surface_getpixel_ext" => surface_getpixel_ext,
+        "draw_getpixel_ext" => draw_getpixel_ext,
         "shader_set" => shader_set,
         "shader_reset" => shader_reset,
         "shader_get_uniform" | "shader_get_sampler_index" => shader_get_uniform,
@@ -201,6 +216,9 @@ pub fn find(name: &str) -> Option<Function> {
         "audio_channel_num" | "audio_falloff_set_model" | "audio_listener_position" | "audio_listener_orientation" => {
             nothing
         },
+        // An extension's function that opens files and folders with Windows: it couldn't
+        "execute_shell_simple_raw" => zero,
+
         // Audio groups: every sound is there from the start
         "audio_group_load" | "audio_group_is_loaded" => one,
         "audio_group_unload" => nothing,
@@ -215,6 +233,11 @@ pub fn opengmk(game: &mut Game, context: &mut Context, name: &str, args: &[Var])
     let function = mappings::FUNCTIONS.get(name).ok_or_else(|| gml::Error::UnknownFunction(name.into()))?;
     let values: Vec<Value> = args.iter().map(Var::to_value).collect();
     function.invoke(game, context, &values).map(|v| Var::from_value(&v))
+}
+
+/// GM8's path_scale
+fn path_rescale(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    opengmk(game, context, "path_scale", &args)
 }
 
 fn nothing(_: &mut Game, _: &mut Context, _: Vec<Var>) -> gml::Result<Var> {
@@ -480,11 +503,12 @@ impl Game {
                 self.renderer.set_target(surface.atlas_ref);
                 if self.room.views_enabled {
                     let view = &self.room.views[self.view_current];
+                    let [source_x, source_y, source_w, source_h] = view.source();
                     self.renderer.set_view(
-                        view.source_x,
-                        view.source_y,
-                        view.source_w,
-                        view.source_h,
+                        source_x,
+                        source_y,
+                        source_w,
+                        source_h,
                         view.angle.into(),
                         view.port_x,
                         view.port_y,
@@ -548,6 +572,69 @@ fn surface_reset_target(game: &mut Game, _: &mut Context, _: Vec<Var>) -> gml::R
         _ => game.gms_restore_base_target(),
     }
     Ok(Var::from(true))
+}
+
+/// A pixel of a surface with its alpha, 0xAABBGGRR
+fn surface_getpixel_ext(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    let whole = |i| real_arg(&args, i, 0.0).map(|v| Real::from(v).round().to_i32());
+    let (id, x, y) = (whole(0)?, whole(1)?.max(0), whole(2)?.max(0));
+    if game.surface_target == Some(id) {
+        game.renderer.flush_queue();
+    }
+    Ok(Var::Real(match game.surfaces.get(id) {
+        Some(surface) if (x as u32) < surface.width && (y as u32) < surface.height => {
+            pixel_value(&game.renderer.dump_sprite_part(surface.atlas_ref, x, y, 1, 1))
+        },
+        _ => 0.0,
+    }))
+}
+
+/// A pixel of what is being drawn on with its alpha, 0xAABBGGRR
+fn draw_getpixel_ext(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    let whole = |i| real_arg(&args, i, 0.0).map(|v| Real::from(v).round().to_i32());
+    let (x, y) = (whole(0)?, whole(1)?);
+    game.renderer.flush_queue();
+    Ok(Var::Real(pixel_value(&game.renderer.get_pixels(x, y, 1, 1))))
+}
+
+fn pixel_value(rgba: &[u8]) -> f64 {
+    rgba.get(..4).and_then(|p| p.try_into().ok()).map_or(0.0, |p| f64::from(u32::from_le_bytes(p)))
+}
+
+/// (x1, y1, x2, y2, corner width, corner height, outline)
+fn draw_roundrect_ext(game: &mut Game, context: &mut Context, mut args: Vec<Var>) -> gml::Result<Var> {
+    let colour = Var::Real(f64::from(u32::from(game.draw_colour)));
+    let outline = args.len().min(6);
+    args.splice(outline..outline, [colour.clone(), colour]);
+    draw_roundrect_colour_ext(game, context, args)
+}
+
+/// (x1, y1, x2, y2, corner width, corner height, colour in the middle, colour at the edge, outline)
+fn draw_roundrect_colour_ext(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    let real = |i| real_arg(&args, i, 0.0);
+    let (corners, size) = ((real(0)?, real(1)?, real(2)?, real(3)?), (real(4)?, real(5)?));
+    let (c1, c2) = (real(6)? as i64 as i32, real(7)? as i64 as i32);
+    let outline = args.get(8).map_or(false, Var::truthy);
+    let alpha = game.draw_alpha.into();
+    game.renderer.draw_roundrect_ext(corners, size, c1, c2, alpha, outline);
+    Ok(Var::Real(0.0))
+}
+
+/// Where each frame of a sprite starts and how wide it is without the edges that were trimmed off, which is what
+/// font_add_sprite goes by for proportional fonts. Sprites made while the game runs aren't trimmed.
+pub(crate) fn glyph_edges(game: &Game, sprite: i32) -> Option<Vec<(i32, i32)>> {
+    let data = &game.gms.as_ref()?.program.data;
+    let frames = &data.sprites.get(usize::try_from(sprite).ok()?)?.as_ref()?.frames;
+    Some(
+        frames
+            .iter()
+            .map(|frame| {
+                frame
+                    .and_then(|i| data.texture_items.get(i))
+                    .map_or((0, 0), |item| (i32::from(item.target_x), i32::from(item.target_w)))
+            })
+            .collect(),
+    )
 }
 
 fn draw_enable_alphablend(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
@@ -701,8 +788,8 @@ fn file_copy(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Res
     opengmk(game, context, "file_copy", &args)
 }
 
-/// Saves a ds_map to a file. GameMaker: Studio encrypts it in a way tied to the computer; this keeps the map's JSON
-/// as base64, which only this player reads back.
+/// Saves a ds_map to a file: the map's JSON as base64. GameMaker: Studio puts something in front of the JSON that's tied
+/// to the computer, so it doesn't read files from other computers, or this player's.
 fn ds_map_secure_save(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
     let json = json_encode(game, context, args.iter().take(1).cloned().collect())?;
     let text = match json {
@@ -715,13 +802,21 @@ fn ds_map_secure_save(game: &mut Game, context: &mut Context, args: Vec<Var>) ->
     Ok(Var::Real(0.0))
 }
 
-/// Loads a ds_map saved by ds_map_secure_save, or -1
+/// Loads a ds_map saved by ds_map_secure_save here or in GameMaker: Studio on any computer, or -1
 fn ds_map_secure_load(game: &mut Game, context: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
     let name = text_path(args.first())?;
     match std::fs::read(&name) {
-        Ok(text) => json_decode(game, context, vec![Var::Str(formats::base64_decode(&text).into())]),
+        Ok(text) => json_decode(game, context, vec![Var::Str(secure_json(&formats::base64_decode(&text)).to_vec().into())]),
         Err(_) => Ok(Var::Real(-1.0)),
     }
+}
+
+/// The JSON in a file from ds_map_secure_save. The real runner's files have 60 bytes in front of it (the part that's tied
+/// to the computer; not checked, so that a game can be gone on with here) and a zero byte after it.
+fn secure_json(data: &[u8]) -> &[u8] {
+    const START: usize = 60;
+    let json = if data.get(START) == Some(&b'{') && !data.starts_with(b"{ ") { &data[START..] } else { data };
+    json.strip_suffix(&[0]).unwrap_or(json)
 }
 
 /// The file a path argument names
@@ -803,7 +898,8 @@ fn audio_resume_all(game: &mut Game, _: &mut Context, _: Vec<Var>) -> gml::Resul
 
 fn audio_is_playing(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
     let id = id_arg(&args, 0)?;
-    Ok(Var::from(audio(game)?.0.is_playing(id)))
+    // (Whether it's still playing depends on more than the game: see report.rs)
+    Ok(Var::from(report::live_bool("audio_is_playing", id.into(), audio(game)?.0.is_playing(id))))
 }
 
 fn audio_is_paused(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
@@ -854,7 +950,7 @@ fn audio_sound_set_track_position(game: &mut Game, _: &mut Context, args: Vec<Va
 fn audio_sound_get_track_position(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
     let id = id_arg(&args, 0)?;
     let (audio, data) = audio(game)?;
-    Ok(Var::Real(audio.position(data, id)))
+    Ok(Var::Real(report::live("audio_sound_get_track_position", id.into(), audio.position(data, id))))
 }
 
 fn audio_sound_length(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
@@ -1000,6 +1096,46 @@ fn array_copy(_: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var>
     Ok(Var::Real(0.0))
 }
 
+/// (array, column, value): what `array[@ column] = value` is compiled to. It writes into the array itself, as array_copy
+/// does.
+fn array_set(game: &mut Game, context: &mut Context, mut args: Vec<Var>) -> gml::Result<Var> {
+    args.insert(1.min(args.len()), Var::Real(0.0));
+    array_set_2d(game, context, args)
+}
+
+/// (array, row, column, value): the same for `array[@ row, column] = value`
+fn array_set_2d(_: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    let Some(Var::Array(array)) = args.first() else { return Err(error("array_set needs an array".into())) };
+    let (row, column) = array_place(&args)?;
+    array.put_shared(row, column, vec![args.get(3).cloned().unwrap_or_default()]);
+    Ok(Var::Real(0.0))
+}
+
+/// (array, column)
+fn array_get(game: &mut Game, context: &mut Context, mut args: Vec<Var>) -> gml::Result<Var> {
+    args.insert(1.min(args.len()), Var::Real(0.0));
+    array_get_2d(game, context, args)
+}
+
+/// (array, row, column)
+fn array_get_2d(_: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
+    let Some(Var::Array(array)) = args.first() else { return Err(error("array_get needs an array".into())) };
+    let (row, column) = array_place(&args)?;
+    let value = array.part(row, column, 1).pop();
+    value.ok_or_else(|| error(format!("array index [{}, {}] is out of range", row, column)))
+}
+
+/// The row and the column that arguments 1 and 2 name
+fn array_place(args: &[Var]) -> gml::Result<(usize, usize)> {
+    let index = |i: usize| args.get(i).map_or(Ok(0), Var::int);
+    let (row, column) = (index(1)?, index(2)?);
+    // As far as arrays go in GameMaker: Studio
+    if !(0..32_000).contains(&row) || !(0..32_000).contains(&column) {
+        return Err(error(format!("array index [{}, {}] is out of range", row, column)))
+    }
+    Ok((row as usize, column as usize))
+}
+
 /// The arguments as numbers, 0 for any that are missing
 fn reals<const N: usize>(args: &[Var]) -> gml::Result<[f64; N]> {
     let mut values = [0.0; N];
@@ -1018,10 +1154,11 @@ fn get_timer(game: &mut Game, _: &mut Context, _: Vec<Var>) -> gml::Result<Var> 
     }))
 }
 
-/// (dest, src): how far src is turned from dest, from -180 to 180 degrees
+/// (dest, src): how far src is turned from dest, from -180 to 180 degrees, worked out in 32-bit floats
 fn angle_difference(_: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Var> {
     let [dest, src] = reals(&args)?;
-    Ok(Var::Real((((dest - src) % 360.0) + 540.0) % 360.0 - 180.0))
+    let turned = (dest as f32 - src as f32) % 360.0;
+    Ok(Var::Real(f64::from((turned + 540.0) % 360.0 - 180.0)))
 }
 
 /// (px, py, x1, y1, x2, y2), edges included
@@ -1283,4 +1420,21 @@ fn ds_exists(game: &mut Game, _: &mut Context, args: Vec<Var>) -> gml::Result<Va
         _ => false,
     };
     Ok(exists.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::secure_json;
+
+    #[test]
+    fn finds_the_json_of_secure_files() {
+        let json = br#"{ "b": "text", "a": 1.500000 }"#;
+        // As this player writes it, and as GameMaker: Studio does
+        assert_eq!(secure_json(json), json);
+        let mut file: Vec<u8> = (0..60u8).map(|i| i.wrapping_mul(37).wrapping_add(1)).collect();
+        file.extend_from_slice(json);
+        file.push(0);
+        assert_eq!(secure_json(&file), json);
+        assert_eq!(secure_json(b""), b"");
+    }
 }

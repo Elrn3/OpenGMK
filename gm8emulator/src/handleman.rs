@@ -56,6 +56,11 @@ impl<T> HandleList<T> {
     pub fn put(&mut self, handle: T) -> i32 {
         self.add(handle).unwrap()
     }
+
+    /// gm8player: how many handles are in use
+    pub fn count(&self) -> usize {
+        self.0.iter().flatten().count()
+    }
 }
 
 impl<T, const LEN: usize> HandleArray<T, LEN> {

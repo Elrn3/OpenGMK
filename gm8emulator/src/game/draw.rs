@@ -27,6 +27,8 @@ struct LineIterator<'a> {
     max_width: Option<i32>,
     word_buf: Vec<u8>,
     word_width: i32,
+    /// gm8player: whether this is a GameMaker: Studio game, where the space a line is broken at isn't part of the line
+    studio: bool,
 }
 
 impl<'a> LineIterator<'a> {
@@ -85,7 +87,15 @@ impl<'a> LineIterator<'a> {
 
             // Check if we're going over the max width
             if let Some(max_width) = self.max_width {
-                if line_width + self.word_width > max_width && line_width != 0 {
+                let space = match self.font.get_char(b' ').or_else(|| self.font.get_char(self.font.first)) {
+                    Some(character) if self.studio => character.offset,
+                    _ => 0,
+                };
+                let ends_with_space = if c == b' ' { space } else { 0 };
+                if line_width + self.word_width - ends_with_space > max_width && line_width != 0 {
+                    if self.studio && line.pop().is_some() {
+                        line_width -= space;
+                    }
                     break
                 }
             }
@@ -127,7 +137,10 @@ impl Game {
                     inst_id => self.room.instance_list.get_by_instid(inst_id),
                 } {
                     let inst = self.room.instance_list.get(handle);
-
+                    if self.gms.is_some() {
+                        view.gms_follow(inst.x.get(), inst.y.get(), self.room.width, self.room.height);
+                        continue
+                    }
                     let x = inst.x.get().round().to_i32();
                     let y = inst.y.get().round().to_i32();
                     if view.follow_hborder < view.source_w / 2 {
@@ -191,11 +204,12 @@ impl Game {
             while let Some(&view) = self.room.views.get(count) {
                 if view.visible {
                     self.view_current = count;
+                    let [source_x, source_y, source_w, source_h] = view.source();
                     self.draw_view(
-                        view.source_x,
-                        view.source_y,
-                        view.source_w as _,
-                        view.source_h as _,
+                        source_x,
+                        source_y,
+                        source_w,
+                        source_h,
                         view.port_x,
                         view.port_y,
                         view.port_w as _,
@@ -207,7 +221,8 @@ impl Game {
             }
             self.view_current = 0;
         } else {
-            self.draw_view(0, 0, self.room.width, self.room.height, 0, 0, self.room.width, self.room.height, 0.0)?;
+            let (width, height) = (self.room.width, self.room.height);
+            self.draw_view(0.0, 0.0, width.into(), height.into(), 0, 0, width, height, 0.0)?;
         }
 
         // gm8player: and then puts the application surface on the window. The Post Draw event comes after: here it
@@ -221,8 +236,8 @@ impl Game {
         self.renderer.set_view(
             0,
             0,
-            self.unscaled_width as _,
-            self.unscaled_height as _,
+            self.unscaled_width,
+            self.unscaled_height,
             0.0,
             0,
             0,
@@ -248,6 +263,20 @@ impl Game {
         let instance = self.room.instance_list.get(idx);
         if let Some(sprite) = self.assets.sprites.get_asset(instance.sprite_index.get()) {
             if let Some(atlas_ref) = sprite.get_atlas_ref(instance.image_index.get().floor().to_i32()) {
+                // gm8player: GameMaker: Studio draws an instance that nothing has been set for as draw_sprite does,
+                // so draw_set_alpha counts for it
+                let one = Real::from(1.0);
+                let alpha = if self.gms.is_some()
+                    && instance.image_alpha.get() == one
+                    && instance.image_blend.get() & 0xffffff == 0xffffff
+                    && instance.image_xscale.get() == one
+                    && instance.image_yscale.get() == one
+                    && instance.image_angle.get() == Real::from(0.0)
+                {
+                    self.draw_alpha
+                } else {
+                    instance.image_alpha.get()
+                };
                 self.renderer.draw_sprite(
                     atlas_ref,
                     instance.x.get().into(),
@@ -256,7 +285,7 @@ impl Game {
                     instance.image_yscale.get().into(),
                     instance.image_angle.get().into(),
                     instance.image_blend.get(),
-                    instance.image_alpha.get().into(),
+                    alpha.into(),
                 );
             }
             Ok(())
@@ -268,10 +297,10 @@ impl Game {
     /// Draws everything in the scene using a given view rectangle
     fn draw_view(
         &mut self,
-        src_x: i32,
-        src_y: i32,
-        src_w: i32,
-        src_h: i32,
+        src_x: f64,
+        src_y: f64,
+        src_w: f64,
+        src_h: f64,
         port_x: i32,
         port_y: i32,
         port_w: i32,
@@ -338,14 +367,69 @@ impl Game {
         }
 
         // Extent for drawing tiles in case view is rotated
-        let tile_end_x = f64::from(src_x + src_w + src_h / 2);
-        let tile_end_y = f64::from(src_y + src_h + src_w / 2);
+        let tile_end_x = src_x + src_w + (src_h / 2.0).trunc();
+        let tile_end_y = src_y + src_h + (src_w / 2.0).trunc();
+
+        // gm8player: GameMaker: Studio tiles all of the view, however it's turned: from the left and upper ends too
+        // (gmsref's view8). (left, top, right, bottom)
+        let studio_extent = self.gms.is_some().then(|| {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            let half_w = (src_w * cos).abs() / 2.0 + (src_h * sin).abs() / 2.0;
+            let half_h = (src_w * sin).abs() / 2.0 + (src_h * cos).abs() / 2.0;
+            let (x, y) = (src_x + src_w / 2.0, src_y + src_h / 2.0);
+            (x - half_w, y - half_h, x + half_w, y + half_h)
+        });
+        fn draw_studio_background(
+            renderer: &mut crate::render::Renderer,
+            atlas_ref: crate::render::atlas::AtlasRef,
+            size: (u32, u32),
+            background: &crate::game::background::Background,
+            (left, top, right, bottom): (f64, f64, f64, f64),
+        ) {
+            let (xscale, yscale) = (f64::from(background.xscale), f64::from(background.yscale));
+            // Where the copies go along one axis: the first at or before `start`, then as many as reach `end`
+            let places = |offset: f64, size: f64, tiled: bool, start: f64, end: f64| {
+                if tiled && size > 0.0 {
+                    let first = offset + ((start - offset) / size).floor() * size;
+                    let count = ((end - first) / size).ceil().max(0.0) as usize;
+                    (first, count, size)
+                } else {
+                    (offset, 1, 0.0)
+                }
+            };
+            let columns = places(
+                background.x_offset.into(),
+                f64::from(size.0) * xscale,
+                background.tile_horizontal,
+                left,
+                right,
+            );
+            let rows =
+                places(background.y_offset.into(), f64::from(size.1) * yscale, background.tile_vertical, top, bottom);
+            for row in 0..rows.1 {
+                for column in 0..columns.1 {
+                    renderer.draw_sprite(
+                        atlas_ref,
+                        columns.0 + column as f64 * columns.2,
+                        rows.0 + row as f64 * rows.2,
+                        xscale,
+                        yscale,
+                        0.0,
+                        background.blend,
+                        background.alpha.into(),
+                    );
+                }
+            }
+        }
     
         // draw backgrounds
         self.renderer.set_depth(12000.0);
         for background in self.room.backgrounds.iter().filter(|x| x.visible && !x.is_foreground) {
             if let Some(bg_asset) = self.assets.backgrounds.get_asset(background.background_id) {
-                if let Some(atlas_ref) = bg_asset.atlas_ref {
+                if let (Some(atlas_ref), Some(extent)) = (bg_asset.atlas_ref, studio_extent) {
+                    let size = (bg_asset.width, bg_asset.height);
+                    draw_studio_background(&mut self.renderer, atlas_ref, size, background, extent);
+                } else if let Some(atlas_ref) = bg_asset.atlas_ref {
                     self.renderer.draw_sprite_tiled(
                         atlas_ref,
                         background.x_offset.into(),
@@ -424,7 +508,10 @@ impl Game {
         self.renderer.set_depth(-12000.0);
         for background in self.room.backgrounds.clone().iter().filter(|x| x.visible && x.is_foreground) {
             if let Some(bg_asset) = self.assets.backgrounds.get_asset(background.background_id) {
-                if let Some(atlas_ref) = bg_asset.atlas_ref {
+                if let (Some(atlas_ref), Some(extent)) = (bg_asset.atlas_ref, studio_extent) {
+                    let size = (bg_asset.width, bg_asset.height);
+                    draw_studio_background(&mut self.renderer, atlas_ref, size, background, extent);
+                } else if let Some(atlas_ref) = bg_asset.atlas_ref {
                     self.renderer.draw_sprite_tiled(
                         atlas_ref,
                         background.x_offset.into(),
@@ -486,7 +573,15 @@ impl Game {
                 }
             },
         };
-        LineIterator { text: encoded_text, pos: 0, font, max_width, word_buf: Vec::new(), word_width: 0 }
+        LineIterator {
+            text: encoded_text,
+            pos: 0,
+            font,
+            max_width,
+            word_buf: Vec::new(),
+            word_width: 0,
+            studio: self.gms.is_some(),
+        }
     }
 
     /// Gets width and height of a string using the current draw_font.
@@ -511,12 +606,17 @@ impl Game {
             line_count += 1;
         }
 
+        if self.gms.is_some() && line_count > 0 {
+            // gm8player: in GameMaker: Studio the last line is as high as the font, whatever the lines' distance
+            return (width, (line_count - 1) * line_height + font.tallest_char_height as i32)
+        }
         (width, line_count * line_height)
     }
 
     /// Draws a string to the screen at the given coordinates.
     /// If line_height is None, a line height will be inferred from the font.
     /// If max_width is None, the string will not be given a maximum width.
+    /// `transformed` is whether it's one of the draw_text_transformed functions (gm8player).
     pub fn draw_string(
         &mut self,
         x: Real,
@@ -529,6 +629,7 @@ impl Game {
         angle: Real,
         colours: Option<(i32, i32, i32, i32)>,
         alpha: Real,
+        transformed: bool,
     ) {
         let font = self.assets.fonts.get_asset(self.draw_font_id).map(|x| x.as_ref()).unwrap_or(&self.default_font);
 
@@ -541,10 +642,26 @@ impl Game {
             None => font.tallest_char_height as i32,
         };
 
+        // gm8player: GameMaker: Studio's draw_text_transformed functions put the middle of the text exactly there, and
+        // not up to half a pixel off
+        let exact = transformed && self.gms.is_some();
+        let half = |size: i32| if exact { f64::from(size) / 2.0 } else { f64::from(size / 2) };
+
+        let height = if matches!(self.draw_valign, Valign::Top) {
+            0
+        } else {
+            // As many times the lines' distance as there are lines (which isn't always what string_height_ext gives)
+            let mut lines = self.split_string(string.clone(), max_width, font);
+            let mut height = 0;
+            while lines.next().is_some() {
+                height += line_height;
+            }
+            height
+        };
         let mut cursor_y = match self.draw_valign {
-            Valign::Top => 0,
-            Valign::Middle => -(self.get_string_size(string.clone(), Some(line_height), max_width).1 / 2),
-            Valign::Bottom => -self.get_string_size(string.clone(), Some(line_height), max_width).1,
+            Valign::Top => 0.0,
+            Valign::Middle => -half(height),
+            Valign::Bottom => -f64::from(height),
         };
 
         fn lerp_col(c1: i32, c2: i32, ratio: f64) -> i32 {
@@ -556,9 +673,9 @@ impl Game {
         let mut iter = self.split_string(string, max_width, font);
         while let Some((line, width)) = iter.next() {
             let left_offset = match self.draw_halign {
-                Halign::Left => 0,
-                Halign::Middle => -(width as i32 / 2),
-                Halign::Right => -width as i32,
+                Halign::Left => 0.0,
+                Halign::Middle => -half(width),
+                Halign::Right => -f64::from(width),
             };
             let mut cursor_x = left_offset;
 
@@ -568,48 +685,43 @@ impl Game {
                     None => {
                         // Space if it isn't in the font
                         if let Some(character) = font.get_char(font.first) {
-                            cursor_x += character.offset as i32;
+                            cursor_x += f64::from(character.offset);
                         }
                         continue
                     },
                 };
 
-                let xdiff = Real::from(character.distance as i32 + cursor_x);
+                let xdiff = Real::from(f64::from(character.distance) + cursor_x);
                 let ydiff = Real::from(cursor_y);
 
                 let (xdiff, ydiff) =
                     (xdiff * xscale * cos + ydiff * yscale * sin, ydiff * yscale * cos - xdiff * xscale * sin);
 
-                match colours {
-                    Some((c1, c2, c3, c4)) => self.renderer.draw_sprite_colour(
-                        character.atlas_ref,
-                        (x + xdiff).into(),
-                        (y + ydiff).into(),
-                        xscale.into(),
-                        yscale.into(),
-                        angle.into(),
-                        lerp_col(c1, c2, f64::from(cursor_x - left_offset) / f64::from(width)),
-                        lerp_col(c1, c2, f64::from(cursor_x - left_offset + character.offset) / f64::from(width)),
-                        lerp_col(c4, c3, f64::from(cursor_x - left_offset + character.offset) / f64::from(width)),
-                        lerp_col(c4, c3, f64::from(cursor_x - left_offset) / f64::from(width)),
-                        alpha.into(),
-                    ),
-                    None => self.renderer.draw_sprite(
-                        character.atlas_ref,
-                        (x + xdiff).into(),
-                        (y + ydiff).into(),
-                        xscale.into(),
-                        yscale.into(),
-                        angle.into(),
-                        u32::from(self.draw_colour) as i32,
-                        alpha.into(),
-                    ),
-                }
+                let colours = match colours {
+                    Some((c1, c2, c3, c4)) => [
+                        lerp_col(c1, c2, (cursor_x - left_offset) / f64::from(width)),
+                        lerp_col(c1, c2, (cursor_x - left_offset + f64::from(character.offset)) / f64::from(width)),
+                        lerp_col(c4, c3, (cursor_x - left_offset + f64::from(character.offset)) / f64::from(width)),
+                        lerp_col(c4, c3, (cursor_x - left_offset) / f64::from(width)),
+                    ],
+                    None => [u32::from(self.draw_colour) as i32; 4],
+                };
+                self.renderer.draw_glyph(
+                    character.atlas_ref,
+                    (x + xdiff).into(),
+                    (y + ydiff).into(),
+                    xscale.into(),
+                    yscale.into(),
+                    angle.into(),
+                    colours,
+                    alpha.into(),
+                    self.gms.is_some(),
+                );
 
-                cursor_x += character.offset as i32;
+                cursor_x += f64::from(character.offset);
             }
 
-            cursor_y += line_height;
+            cursor_y += f64::from(line_height);
         }
     }
 }

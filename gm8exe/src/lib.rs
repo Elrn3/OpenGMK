@@ -48,6 +48,8 @@ pub struct GameAssets {
     pub rooms: AssetList<Room>,
     pub included_files: Vec<IncludedFile>,
     pub version: GameVersion,
+    /// Whether the game was made with GameMaker 8.2, which is GameMaker 8.1 with changes (its version is 8.1 then)
+    pub is_gm82: bool,
 
     pub dx_dll: Vec<u8>,
     pub ico_file_raw: Option<Vec<u8>>,

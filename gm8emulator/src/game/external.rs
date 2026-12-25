@@ -1,6 +1,7 @@
 pub mod dll;
 mod dummy;
 mod emulated;
+pub use emulated::dll_file_name;
 pub mod win32;
 mod wow64;
 
@@ -34,6 +35,8 @@ pub struct External {
 pub struct ExternalManager {
     externals: Vec<Option<External>>,
     dummy_audio: bool,
+    /// gm8player: which versions of GameMaker 8.2's extensions the game has
+    pub gm82: crate::gm82::Versions,
 
     native_manager: native::NativeManager,
     ipc_manager: ipc::IpcManager,
@@ -53,12 +56,17 @@ impl ExternalManager {
                 || cfg!(target_os = "android")
                 || crate::devtest::dummy_dlls()
                 || crate::devtest::dummy_audio(),
+            gm82: Default::default(),
             native_manager: native::NativeManager::new(),
             ipc_manager: ipc::IpcManager::new(),
         }
     }
 
     fn make_call(&mut self, signature: &dll::ExternalSignature) -> Result<Call, String> {
+        // GameMaker 8.2's DLLs are never used, as they change the original runner's memory (see gm82.rs)
+        if let Some(function) = crate::gm82::lookup(&signature.dll, &signature.symbol, &self.gm82) {
+            return Ok(Call::Emulated(function))
+        }
         // Platforms without Windows DLL support use native re-implementations where we have them.
         if !cfg!(windows) || crate::devtest::emulate() {
             if let Some(function) = emulated::lookup(&signature.dll, &signature.symbol) {
@@ -197,7 +205,11 @@ impl ExternalManager {
             );
         }
         if dummy.is_none() && crate::devtest::dummy_dlls() {
-            dummy = Some(gml::Value::Real(0.into()));
+            // As on Android (see make_call)
+            dummy = Some(match signature.type_return {
+                dll::ValueType::Str => gml::Value::Str("".into()),
+                dll::ValueType::Real => gml::Value::Real(0.into()),
+            });
         }
 
         dummy

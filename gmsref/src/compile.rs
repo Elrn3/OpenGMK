@@ -94,6 +94,12 @@ const GAME_BUILTINS: &[&str] = &[
     "argument_count", "mouse_x", "mouse_y", "mouse_button", "mouse_lastbutton", "keyboard_key", "keyboard_lastkey",
     "keyboard_lastchar", "keyboard_string", "current_time", "fps", "fps_real", "instance_count", "score", "lives",
     "health", "working_directory", "game_id", "delta_time", "current_year", "current_month", "current_day",
+    "application_surface", "view_enabled", "view_visible", "view_xview", "view_yview", "view_wview", "view_hview",
+    "view_xport", "view_yport", "view_wport", "view_hport", "view_angle", "background_visible", "background_index",
+    "background_x", "background_y", "background_htiled", "background_vtiled", "background_xscale", "background_yscale",
+    "background_foreground", "background_hspeed", "background_vspeed", "background_alpha", "background_blend",
+    "view_object", "view_hborder", "view_vborder", "view_hspeed", "view_vspeed",
+    "async_load", "game_save_id",
 ];
 
 /// Built-in variables of instances: read with `push`, like the instance's own variables
@@ -102,7 +108,8 @@ const INSTANCE_BUILTINS: &[&str] = &[
     "gravity", "gravity_direction", "object_index", "id", "solid", "persistent", "mask_index", "visible",
     "sprite_index", "sprite_width", "sprite_height", "image_index", "image_speed", "image_number", "image_xscale",
     "image_yscale", "image_angle", "image_alpha", "image_blend", "depth", "alarm", "bbox_left", "bbox_right",
-    "bbox_top", "bbox_bottom", "path_index", "path_position", "path_speed", "timeline_index", "timeline_position",
+    "bbox_top", "bbox_bottom", "path_index", "path_position", "path_positionprevious", "path_speed", "path_scale",
+    "path_orientation", "path_endaction", "timeline_index", "timeline_position",
     "timeline_speed", "timeline_running", "argument",
 ];
 

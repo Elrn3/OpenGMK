@@ -9,6 +9,7 @@ use crate::{
     input::Input,
     instance::DummyFieldHolder,
     math::Real,
+    numbermap::NumberSet,
     render::{RendererState, SavedTexture, Scaling},
     types::{Colour, ID},
 };
@@ -54,7 +55,7 @@ pub struct SaveState {
     pub user_transitions: HashMap<i32, UserTransition>,
 
     pub globals: DummyFieldHolder,
-    pub globalvars: HashSet<usize>,
+    pub globalvars: NumberSet<usize>,
     pub game_start: bool,
 
     pub stacks: HandleList<ds::Stack>,

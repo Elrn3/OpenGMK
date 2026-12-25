@@ -10,12 +10,31 @@ pub fn check<F>(exe: &mut io::Cursor<&mut [u8]>, logger: Option<F>) -> io::Resul
 where
     F: Copy + Fn(&str),
 {
+    match read_settings(exe, logger)? {
+        Some(settings) => locate_with(exe, settings, logger),
+        None => Ok(false),
+    }
+}
+
+/// How a runner finds its game data
+pub struct Settings {
+    header_start: u32,
+    magic: Option<u32>,
+    version: Option<u32>,
+}
+
+/// Reads how the runner finds its game data from its code, if this is a standard gm8.0 runner. (The code of a runner
+/// packed with UPX isn't in its file, but the data is.)
+pub fn read_settings<F>(exe: &mut io::Cursor<&mut [u8]>, logger: Option<F>) -> io::Result<Option<Settings>>
+where
+    F: Copy + Fn(&str),
+{
     log!(logger, "Checking for standard GM8.0 format...");
 
     // Verify size is large enough to do the following checks - otherwise it can't be this format
     if exe.get_ref().len() < 0x144AC0 + 4 {
         log!(logger, "File too short for this format (0x{:X} bytes)", exe.get_ref().len());
-        return Ok(false)
+        return Ok(None)
     }
 
     // Check for the standard 8.0 loading sequence
@@ -45,7 +64,7 @@ where
             },
             i => {
                 log!(logger, "Unknown instruction in place of magic CMP: {}", i);
-                return Ok(false)
+                return Ok(None)
             },
         };
 
@@ -75,7 +94,7 @@ where
                     },
                     i => {
                         log!(logger, "Unknown instruction in place of magic CMP: {}", i);
-                        return Ok(false)
+                        return Ok(None)
                     },
                 }
             } else {
@@ -87,57 +106,66 @@ where
         // Read header start pos
         exe.set_position(0x144AC0);
         let header_start = exe.read_u32::<LE>()?;
-        log!(logger, "Reading header from 0x{:X}", header_start);
-        exe.set_position(header_start as u64);
-
-        // Check the header magic numbers are what we read them as
-        match gm80_magic {
-            Some(n) => {
-                loop {
-                    let header1 = match exe.read_u32::<LE>() {
-                        Ok(h) => h,
-                        _ => {
-                            log!(logger, "Passed end of stream looking for GM8.0 header, so quitting");
-                            return Ok(false)
-                        },
-                    };
-                    if header1 == n {
-                        break
-                    } else {
-                        log!(
-                            logger,
-                            "Didn't find GM8.0 header at {}: expected {}, got {}",
-                            exe.position() - 4,
-                            n,
-                            header1
-                        );
-                        // Skip ahead 10000 bytes in the file and try again - this is what the GM8 runner does
-                        exe.seek(SeekFrom::Current(10000 - 4))?;
-                    }
-                }
-            },
-            None => {
-                exe.seek(SeekFrom::Current(4))?;
-            },
-        }
-        match gm80_header_ver {
-            Some(n) => {
-                let header2 = exe.read_u32::<LE>()?;
-                if header2 != n {
-                    log!(logger, "Failed to read GM8.0 header: expected version {}, got {}", n, header2);
-                    return Ok(false)
-                }
-            },
-            None => {
-                exe.seek(SeekFrom::Current(4))?;
-            },
-        }
-
-        exe.seek(SeekFrom::Current(8))?;
-        Ok(true)
+        Ok(Some(Settings { header_start, magic: gm80_magic, version: gm80_header_ver }))
     } else {
-        Ok(false)
+        Ok(None)
     }
+}
+
+/// Searches for the header of the game data, as the runner does. If it's there, sets the cursor to the start of the
+/// game data.
+pub fn locate_with<F>(exe: &mut io::Cursor<&mut [u8]>, settings: Settings, logger: Option<F>) -> io::Result<bool>
+where
+    F: Copy + Fn(&str),
+{
+    log!(logger, "Reading header from 0x{:X}", settings.header_start);
+    exe.set_position(u64::from(settings.header_start));
+
+    // Check the header magic numbers are what we read them as
+    match settings.magic {
+        Some(n) => {
+            loop {
+                let header1 = match exe.read_u32::<LE>() {
+                    Ok(h) => h,
+                    _ => {
+                        log!(logger, "Passed end of stream looking for GM8.0 header, so quitting");
+                        return Ok(false)
+                    },
+                };
+                if header1 == n {
+                    break
+                } else {
+                    log!(
+                        logger,
+                        "Didn't find GM8.0 header at {}: expected {}, got {}",
+                        exe.position() - 4,
+                        n,
+                        header1
+                    );
+                    // Skip ahead 10000 bytes in the file and try again - this is what the GM8 runner does
+                    exe.seek(SeekFrom::Current(10000 - 4))?;
+                }
+            }
+        },
+        None => {
+            exe.seek(SeekFrom::Current(4))?;
+        },
+    }
+    match settings.version {
+        Some(n) => {
+            let header2 = exe.read_u32::<LE>()?;
+            if header2 != n {
+                log!(logger, "Failed to read GM8.0 header: expected version {}, got {}", n, header2);
+                return Ok(false)
+            }
+        },
+        None => {
+            exe.seek(SeekFrom::Current(4))?;
+        },
+    }
+
+    exe.seek(SeekFrom::Current(8))?;
+    Ok(true)
 }
 
 /// Removes GameMaker 8.0 protection in-place.

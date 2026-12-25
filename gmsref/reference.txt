@@ -3306,6 +3306,1971 @@ alarm[0] = -1.5;
 m("alarm -1.5", alarm[0]);
 alarm[0] = -1;
 
+// ---------------------------------------------------------------- round 8
+// depth8: the order of instances when several depths have changed since the order was last updated: what a new
+// instance goes before, and where each changed one ends up. with (all) goes through the drawing order.
+@object o_d8
+@object o_d8h depth=1000
+@object o_d8l depth=-20
+@object o_d8n depth=-10
+
+@script d8_log
+var s;
+s = "";
+with (all) {
+    if (!persistent) s += " " + string(id) + ":" + string(depth);
+}
+m(argument0, s);
+
+@script d8_make
+// A new instance of the object argument0
+global.d8_ids[global.d8_count] = instance_create(0, 0, argument0);
+global.d8_count += 1;
+return global.d8_ids[global.d8_count - 1];
+
+@script d8_random
+// A whole number from 0 to argument0 - 1, the same in every run
+global.d8_seed = (global.d8_seed * 4096 + 150889) mod 714025;
+return global.d8_seed mod argument0;
+
+@script d8_random_depth
+var r;
+r = d8_random(7);
+if (r == 0) return -20;
+if (r == 1) return -10;
+if (r == 2) return -5;
+if (r == 3) return 0;
+if (r == 4) return 5;
+if (r == 5) return 10;
+return 1000;
+
+@script d8_random_step
+// One change at random: most often a depth, else a new instance (its own depth changed or not), one gone, or one
+// deactivated or activated
+var op, i, made;
+op = d8_random(10);
+i = global.d8_ids[d8_random(global.d8_count)];
+if (op <= 4) {
+    made = d8_random_depth();
+    with (i) depth = made;
+}
+if (op == 5 || op == 6) {
+    made = d8_random(4);
+    if (made == 0) i = d8_make(o_d8);
+    if (made == 1) i = d8_make(o_d8h);
+    if (made == 2) i = d8_make(o_d8l);
+    if (made == 3) i = d8_make(o_d8n);
+    if (op == 6) {
+        made = d8_random_depth();
+        with (i) depth = made;
+    }
+}
+if (op == 7 && instance_number(all) > 14) {
+    with (i) instance_destroy();
+}
+if (op == 8) instance_deactivate_object(i);
+if (op == 9) instance_activate_object(i);
+
+@object o_d8_ctl depth=5000
+@event create
+n = 0;
+global.group = "depth8";
+global.d8_count = 0;
+global.d8_seed = 12345;
+drawn = -1;
+@event room_start
+var i, made;
+d8_log("room start");
+with (all) {
+    if (!persistent && depth != 5000) {
+        global.d8_ids[global.d8_count] = id;
+        global.d8_count += 1;
+    }
+}
+d8_make(o_d8n);
+d8_log("made -10");
+d8_make(o_d8);
+d8_log("made 0");
+made = d8_make(o_d8h);
+d8_log("made 1000");
+made.depth = 5;
+d8_log("made 1000, then 5");
+d8_make(o_d8l);
+d8_log("made -20");
+d8_make(o_d8n);
+d8_log("made -10 again");
+@event step_begin
+var i, count;
+if (n >= 1 && n <= 40) {
+    count = 1 + d8_random(4);
+    for (i = 0; i < count; i += 1) d8_random_step();
+}
+if (n <= 41) d8_log("begin n" + string(n));
+@event step
+if (n <= 41) d8_log("step n" + string(n));
+@event draw
+if (n <= 41 && drawn != n) {
+    drawn = n;
+    d8_log("draw n" + string(n));
+}
+@event step_end
+if (n == 41) room_goto_next();
+n += 1;
+
+// draw8: which pixels each drawing function covers, and with what. Every case is drawn in its own 40x40 cell of a
+// sheet, which is saved as a picture.
+@sprite s_dir 6 4 0 0
+rgbcmy
+#aoptn
+vbgrkc
+ynm#oa
+
+@sprite s_mid 7 5 3 2 precise
+r.g.b.c
+#######
+m.y.o.p
+aaaaaaa
+t.n.v.k
+
+@sprite s_big 16 16 0 0
+rrrrrrrrrrrrrrrr
+y##############g
+y#aaaa....oooo#g
+y#aaaa....oooo#g
+y#aaaa....oooo#g
+y#aaaa....oooo#g
+y#....pppp....#g
+y#....pppp....#g
+y#....pppp....#g
+y#....pppp....#g
+y#tttt....nnnn#g
+y#tttt....nnnn#g
+y#tttt....nnnn#g
+y#tttt....nnnn#g
+y##############g
+bbbbbbbbbbbbbbbb
+
+@sprite s_glyphs 6 7 0 0 precise
+.##...
+#..#..
+#..#..
+####..
+#..#..
+#..#..
+......
+---
+###...
+#..#..
+###...
+#..#..
+#..#..
+###...
+......
+---
+#.....
+#.....
+#.....
+#.....
+#.....
+#.....
+#.....
+---
+#...#.
+##.##.
+#.#.#.
+#...#.
+#...#.
+#...#.
+......
+
+@script d8_cell
+// Goes to the next cell of the sheet: global.cx, global.cy is its middle
+global.cx = (global.cell mod 16) * 40 + 20;
+global.cy = (global.cell div 16) * 40 + 20;
+global.cell += 1;
+
+@script d8_begin
+global.sheet = surface_create(640, 640);
+surface_set_target(global.sheet);
+draw_clear_alpha(make_colour_rgb(40, 60, 80), 1);
+global.cell = 0;
+
+@script d8_end
+surface_reset_target();
+surface_save(global.sheet, "draw8_" + argument0 + ".png");
+m(argument0 + " cells", global.cell);
+surface_free(global.sheet);
+
+@script d8_sheet_turned
+// Sprites turned and scaled, then at places that aren't whole pixels
+var i, j, k, spr, ang, xs, ys, fx, fy;
+ang[0] = 0; ang[1] = 90; ang[2] = 180; ang[3] = 270; ang[4] = 45; ang[5] = 30; ang[6] = 200; ang[7] = -15;
+xs[0] = 1; ys[0] = 1;
+xs[1] = -1; ys[1] = 1;
+xs[2] = 1; ys[2] = -1;
+xs[3] = 2; ys[3] = 2;
+xs[4] = 0.5; ys[4] = 0.5;
+xs[5] = 1.5; ys[5] = -1.5;
+xs[6] = -2; ys[6] = 1;
+xs[7] = 1.3; ys[7] = 0.7;
+for (i = 0; i < 2; i += 1) {
+    spr = s_dir;
+    if (i == 1) spr = s_mid;
+    for (j = 0; j < 8; j += 1) {
+        for (k = 0; k < 8; k += 1) {
+            d8_cell();
+            draw_sprite_ext(spr, 0, global.cx, global.cy, xs[k], ys[k], ang[j], c_white, 1);
+        }
+    }
+}
+fx[0] = 0.25; fy[0] = 0;
+fx[1] = 0.5; fy[1] = 0;
+fx[2] = 0.75; fy[2] = 0;
+fx[3] = 0; fy[3] = 0.25;
+fx[4] = 0; fy[4] = 0.5;
+fx[5] = 0; fy[5] = 0.75;
+fx[6] = 0.5; fy[6] = 0.5;
+fx[7] = 0.49; fy[7] = 0.51;
+fx[8] = 0.001; fy[8] = 0.999;
+fx[9] = -0.5; fy[9] = -0.3;
+for (i = 0; i < 10; i += 1) {
+    for (j = 0; j < 4; j += 1) {
+        for (k = 0; k < 3; k += 1) {
+            d8_cell();
+            if (k == 0) draw_sprite_ext(s_dir, 0, global.cx + fx[i], global.cy + fy[i], 1, 1, ang[j], c_white, 1);
+            if (k == 1) draw_sprite_ext(s_mid, 0, global.cx + fx[i], global.cy + fy[i], 1.5, 1.5, ang[j], c_white, 1);
+            if (k == 2) draw_sprite_ext(s_mid, 0, global.cx + fx[i], global.cy + fy[i], -1, 1, ang[j], c_white, 1);
+        }
+    }
+}
+
+@script d8_sheet_parts
+var i, x0, y0, c;
+c = make_colour_rgb(200, 100, 50);
+for (i = 0; i < 8; i += 1) {
+    d8_cell();
+    draw_sprite(s_dir, 0, global.cx + i / 8, global.cy - i / 8);
+}
+for (i = 0; i < 8; i += 1) {
+    d8_cell();
+    draw_sprite(s_mid, 0, global.cx - i / 8, global.cy + i / 8);
+}
+for (i = 0; i < 16; i += 1) {
+    d8_cell();
+    x0 = global.cx - 8;
+    y0 = global.cy - 8;
+    if (i == 0) draw_sprite_part(s_big, 0, 0, 0, 16, 16, x0, y0);
+    if (i == 1) draw_sprite_part(s_big, 0, 2, 3, 5, 6, x0, y0);
+    if (i == 2) draw_sprite_part(s_big, 0, 2.5, 3.5, 5.5, 6.5, x0, y0);
+    if (i == 3) draw_sprite_part(s_big, 0, 2, 3, 5, 6, x0 + 0.5, y0 + 0.5);
+    if (i == 4) draw_sprite_part(s_big, 0, 2.3, 3.7, 5, 6, x0 + 0.25, y0 + 0.75);
+    if (i == 5) draw_sprite_part(s_big, 0, 10, 10, 12, 12, x0, y0);
+    if (i == 6) draw_sprite_part(s_big, 0, -3, -2, 10, 9, x0, y0);
+    if (i == 7) draw_sprite_part(s_big, 0, 4, 4, 0, 5, x0, y0);
+    if (i == 8) draw_sprite_part_ext(s_big, 0, 0, 0, 16, 16, x0, y0, 1.5, 1.5, c_white, 1);
+    if (i == 9) draw_sprite_part_ext(s_big, 0, 2, 3, 5, 6, x0, y0, 2, 3, c_white, 1);
+    if (i == 10) draw_sprite_part_ext(s_big, 0, 2, 3, 5, 6, x0 + 10, y0 + 10, -1, -1, c_white, 1);
+    if (i == 11) draw_sprite_part_ext(s_big, 0, 2, 3, 5, 6, x0, y0, 0.5, 0.5, c_white, 1);
+    if (i == 12) draw_sprite_part_ext(s_big, 0, 2.5, 3.5, 5.5, 6.5, x0 + 0.5, y0 + 0.5, 1.3, 1.7, c, 0.5);
+    if (i == 13) draw_sprite_part_ext(s_big, 0, 12, 12, 8, 8, x0, y0, 2, 2, c_white, 1);
+    if (i == 14) draw_sprite_part(s_mid, 0, 1, 1, 4, 3, x0, y0);
+    if (i == 15) draw_sprite_part(s_mid, 0, 0, 0, 7, 5, x0 + 0.5, y0);
+}
+for (i = 0; i < 16; i += 1) {
+    d8_cell();
+    x0 = global.cx - 12;
+    y0 = global.cy - 12;
+    if (i == 0) draw_sprite_stretched(s_big, 0, x0, y0, 16, 16);
+    if (i == 1) draw_sprite_stretched(s_big, 0, x0, y0, 24, 24);
+    if (i == 2) draw_sprite_stretched(s_big, 0, x0, y0, 8, 8);
+    if (i == 3) draw_sprite_stretched(s_big, 0, x0, y0, 21, 11);
+    if (i == 4) draw_sprite_stretched(s_big, 0, x0, y0, 10.5, 12.5);
+    if (i == 5) draw_sprite_stretched(s_big, 0, x0 + 0.5, y0 + 0.5, 16, 16);
+    if (i == 6) draw_sprite_stretched(s_big, 0, x0 + 12, y0 + 12, -10, -10);
+    if (i == 7) draw_sprite_stretched(s_big, 0, x0, y0, 0, 10);
+    if (i == 8) draw_sprite_stretched(s_mid, 0, x0, y0, 7, 5);
+    if (i == 9) draw_sprite_stretched(s_mid, 0, x0, y0, 21, 15);
+    if (i == 10) draw_sprite_stretched_ext(s_big, 0, x0, y0, 24, 24, c, 1);
+    if (i == 11) draw_sprite_stretched_ext(s_big, 0, x0, y0, 24, 24, c_white, 0.5);
+    if (i == 12) draw_sprite_stretched_ext(s_big, 0, x0, y0, 24, 24, c, 0.25);
+    if (i == 13) draw_sprite_ext(s_big, 0, x0, y0, 1, 1, 0, c, 0.75);
+    if (i == 14) draw_sprite_ext(s_big, 0, x0, y0, 1, 1, 0, c_white, 0.1);
+    if (i == 15) draw_sprite_ext(s_big, 0, x0, y0, 1, 1, 0, c, 1.5);
+}
+for (i = 0; i < 16; i += 1) {
+    d8_cell();
+    x0 = global.cx;
+    y0 = global.cy;
+    if (i == 0) draw_sprite_general(s_big, 0, 0, 0, 16, 16, x0, y0, 1, 1, 0, c_white, c_white, c_white, c_white, 1);
+    if (i == 1) draw_sprite_general(s_big, 0, 0, 0, 16, 16, x0, y0, 1, 1, 90, c_white, c_white, c_white, c_white, 1);
+    if (i == 2) draw_sprite_general(s_big, 0, 2, 3, 9, 8, x0, y0, 1, 1, 180, c_white, c_white, c_white, c_white, 1);
+    if (i == 3) draw_sprite_general(s_big, 0, 2, 3, 9, 8, x0, y0, 1.5, 1.5, 30, c_white, c_white, c_white, c_white, 1);
+    if (i == 4) draw_sprite_general(s_big, 0, 2, 3, 9, 8, x0 + 0.5, y0 + 0.5, 1, 1, 270, c, c, c, c, 0.5);
+    if (i == 5) draw_sprite_pos(s_big, 0, x0 - 8, y0 - 8, x0 + 8, y0 - 8, x0 + 8, y0 + 8, x0 - 8, y0 + 8, 1);
+    if (i == 6) draw_sprite_pos(s_big, 0, x0 - 8.5, y0 - 8.5, x0 + 8.5, y0 - 8.5, x0 + 8.5, y0 + 8.5, x0 - 8.5, y0 + 8.5, 1);
+    if (i == 7) draw_sprite_pos(s_big, 0, x0 - 10, y0 - 6, x0 + 12, y0 - 9, x0 + 8, y0 + 8, x0 - 4, y0 + 12, 1);
+    if (i == 8) draw_sprite_ext(s_big, 0, x0, y0, 1, 1, 90, c_white, 1);
+    if (i == 9) draw_sprite_ext(s_big, 0, x0, y0, 1, 1, 270, c_white, 1);
+    if (i == 10) draw_sprite_ext(s_big, 0, x0, y0, 0.1, 0.1, 0, c_white, 1);
+    if (i == 11) draw_sprite_ext(s_big, 0, x0, y0, 1.0625, 1.0625, 0, c_white, 1);
+    if (i == 12) draw_sprite_ext(s_big, 0, x0, y0, 0.97, 0.97, 0, c_white, 1);
+    if (i == 13) draw_sprite_ext(s_big, 0, x0, y0, 1, 1, 0.5, c_white, 1);
+    if (i == 14) draw_sprite_ext(s_big, 0, x0, y0, 0, 1, 0, c_white, 1);
+    if (i == 15) draw_sprite_ext(s_big, 0, x0, y0, 1, 1, 359.9, c_white, 1);
+}
+
+@script d8_sheet_shapes
+var i, j, o, x0, y0, c, dx, dy, r, f;
+c = make_colour_rgb(200, 100, 50);
+draw_set_colour(c_white);
+for (o = 0; o < 2; o += 1) {
+    for (i = 0; i < 12; i += 1) {
+        d8_cell();
+        x0 = global.cx;
+        y0 = global.cy;
+        if (i == 0) draw_rectangle(x0 - 5, y0 - 5, x0 + 5, y0 + 5, o);
+        if (i == 1) draw_rectangle(x0 - 5.5, y0 - 5.5, x0 + 5.5, y0 + 5.5, o);
+        if (i == 2) draw_rectangle(x0 - 5.25, y0 - 5.25, x0 + 5.75, y0 + 5.75, o);
+        if (i == 3) draw_rectangle(x0 + 5, y0 + 5, x0 - 5, y0 - 5, o);
+        if (i == 4) draw_rectangle(x0, y0, x0, y0, o);
+        if (i == 5) draw_rectangle(x0, y0, x0 + 1, y0 + 1, o);
+        if (i == 6) draw_rectangle(x0 - 5, y0, x0 + 5, y0, o);
+        if (i == 7) draw_rectangle(x0, y0 - 5, x0, y0 + 5, o);
+        if (i == 8) draw_rectangle(x0 - 5.49, y0 - 5.51, x0 + 5.49, y0 + 5.51, o);
+        if (i == 9) draw_rectangle(x0 - 0.5, y0 - 0.5, x0 + 0.5, y0 + 0.5, o);
+        if (i == 10) {
+            draw_set_colour(c);
+            draw_set_alpha(0.5);
+            draw_rectangle(x0 - 5, y0 - 5, x0 + 5, y0 + 5, o);
+            draw_set_alpha(1);
+            draw_set_colour(c_white);
+        }
+        if (i == 11) draw_rectangle_colour(x0 - 5, y0 - 5, x0 + 5, y0 + 5, c, c, c, c, o);
+    }
+}
+dx[0] = 10; dy[0] = 0;
+dx[1] = 0; dy[1] = 10;
+dx[2] = 10; dy[2] = 10;
+dx[3] = 10; dy[3] = 5;
+dx[4] = 5; dy[4] = 10;
+dx[5] = -10; dy[5] = 3;
+dx[6] = 7; dy[6] = -11;
+dx[7] = -6; dy[7] = -6;
+dx[8] = 0; dy[8] = 0;
+dx[9] = 1; dy[9] = 0;
+dx[10] = -10; dy[10] = 0;
+dx[11] = 0; dy[11] = -10;
+dx[12] = 12; dy[12] = -4;
+dx[13] = 4; dy[13] = 1;
+dx[14] = -3; dy[14] = 12;
+dx[15] = 10; dy[15] = -10;
+for (j = 0; j < 7; j += 1) {
+    for (i = 0; i < 16; i += 1) {
+        d8_cell();
+        x0 = global.cx;
+        y0 = global.cy;
+        if (j == 0) draw_line(x0, y0, x0 + dx[i], y0 + dy[i]);
+        if (j == 1) draw_line(x0 + 0.5, y0 + 0.5, x0 + dx[i] + 0.5, y0 + dy[i] + 0.5);
+        if (j == 2) draw_line(x0 + 0.25, y0 + 0.75, x0 + dx[i] + 0.25, y0 + dy[i] + 0.75);
+        if (j == 3) draw_line_width(x0, y0, x0 + dx[i], y0 + dy[i], 1);
+        if (j == 4) draw_line_width(x0, y0, x0 + dx[i], y0 + dy[i], 2);
+        if (j == 5) draw_line_width(x0, y0, x0 + dx[i], y0 + dy[i], 3);
+        if (j == 6) draw_line_width(x0 + 0.5, y0, x0 + dx[i] + 0.5, y0 + dy[i], 4.5);
+    }
+}
+for (i = 0; i < 8; i += 1) {
+    d8_cell();
+    draw_point(global.cx + i / 8, global.cy - i / 8);
+}
+for (o = 0; o < 2; o += 1) {
+    for (i = 0; i < 6; i += 1) {
+        d8_cell();
+        x0 = global.cx;
+        y0 = global.cy;
+        if (i == 0) draw_triangle(x0 - 8, y0 - 8, x0 + 8, y0 - 8, x0 - 8, y0 + 8, o);
+        if (i == 1) draw_triangle(x0, y0 - 8, x0 + 8, y0 + 8, x0 - 8, y0 + 8, o);
+        if (i == 2) draw_triangle(x0 - 8, y0 - 3, x0 + 9, y0 + 2, x0 - 1, y0 + 10, o);
+        if (i == 3) draw_triangle(x0 + 0.5, y0 - 7.5, x0 + 8.5, y0 + 8.5, x0 - 7.5, y0 + 8.5, o);
+        if (i == 4) draw_triangle(x0 - 8, y0 + 8, x0 + 8, y0 - 8, x0 - 8, y0 - 8, o);
+        if (i == 5) draw_triangle(x0, y0, x0 + 4, y0, x0 + 8, y0, o);
+    }
+}
+r[0] = 0; r[1] = 0.5; r[2] = 1; r[3] = 2; r[4] = 3; r[5] = 5; r[6] = 8; r[7] = 10.5;
+for (o = 0; o < 2; o += 1) {
+    for (i = 0; i < 8; i += 1) {
+        d8_cell();
+        draw_circle(global.cx, global.cy, r[i], o);
+    }
+    for (i = 4; i < 7; i += 1) {
+        d8_cell();
+        draw_circle(global.cx + 0.5, global.cy + 0.5, r[i], o);
+    }
+    d8_cell();
+    draw_set_circle_precision(8);
+    draw_circle(global.cx, global.cy, 8, o);
+    d8_cell();
+    draw_set_circle_precision(64);
+    draw_circle(global.cx, global.cy, 8, o);
+    draw_set_circle_precision(24);
+    d8_cell();
+    draw_ellipse(global.cx - 10, global.cy - 5, global.cx + 10, global.cy + 5, o);
+    d8_cell();
+    draw_ellipse(global.cx + 3.5, global.cy + 9, global.cx - 4, global.cy - 9.5, o);
+    d8_cell();
+    draw_ellipse(global.cx, global.cy, global.cx + 1, global.cy + 1, o);
+    d8_cell();
+    draw_roundrect(global.cx - 10, global.cy - 8, global.cx + 10, global.cy + 8, o);
+    d8_cell();
+    draw_roundrect(global.cx - 3, global.cy - 2, global.cx + 3, global.cy + 2, o);
+    d8_cell();
+    draw_roundrect(global.cx - 15.5, global.cy - 12.5, global.cx + 15.5, global.cy + 12.5, o);
+    d8_cell();
+    draw_roundrect_ext(global.cx - 12, global.cy - 12, global.cx + 12, global.cy + 12, 8, 8, o);
+    d8_cell();
+    draw_roundrect_ext(global.cx - 12, global.cy - 6, global.cx + 12, global.cy + 6, 14, 5, o);
+}
+draw_set_colour(c_white);
+for (i = 0; i < 4; i += 1) {
+    d8_cell();
+    x0 = global.cx;
+    y0 = global.cy;
+    if (i == 0) draw_arrow(x0 - 10, y0, x0 + 10, y0, 6);
+    if (i == 1) draw_arrow(x0, y0 - 10, x0, y0 + 10, 8);
+    if (i == 2) draw_arrow(x0 - 8, y0 - 8, x0 + 8, y0 + 6, 10);
+    if (i == 3) draw_arrow(x0, y0, x0 + 3, y0, 10);
+}
+for (i = 0; i < 6; i += 1) {
+    d8_cell();
+    x0 = global.cx;
+    y0 = global.cy;
+    if (i < 4) draw_healthbar(x0 - 10, y0 - 10, x0 + 10, y0 + 4, 40, c_black, c_red, c_white, i, true, true);
+    if (i == 4) draw_healthbar(x0 - 10, y0 - 3, x0 + 10, y0 + 3, 75, c_black, c_red, c_white, 0, true, false);
+    if (i == 5) draw_healthbar(x0 - 10, y0 - 3, x0 + 10, y0 + 3, 33.3, c_black, c_red, c_white, 0, false, false);
+}
+
+@script d8_sheet_primitives
+var i, k, f, x0, y0, c;
+c = make_colour_rgb(200, 100, 50);
+draw_set_colour(c_white);
+for (f = 0; f < 3; f += 1) {
+    for (k = 1; k <= 6; k += 1) {
+        d8_cell();
+        x0 = global.cx + f * 0.25;
+        y0 = global.cy + f * 0.5;
+        draw_primitive_begin(k);
+        draw_vertex(x0 - 9, y0 - 8);
+        draw_vertex(x0 + 8, y0 - 9);
+        draw_vertex(x0 - 7, y0 + 3);
+        draw_vertex(x0 + 9, y0 + 2);
+        draw_vertex(x0 - 3, y0 + 9);
+        draw_vertex(x0 + 6, y0 + 10);
+        draw_primitive_end();
+    }
+}
+for (i = 0; i < 8; i += 1) {
+    d8_cell();
+    x0 = global.cx;
+    y0 = global.cy;
+    if (i == 0) draw_rectangle_colour(x0 - 10, y0 - 10, x0 + 10, y0 + 10, c_red, c_white, c, c_black, false);
+    if (i == 1) draw_rectangle_colour(x0 - 10, y0 - 10, x0 + 10, y0 + 10, c_red, c_white, c, c_black, true);
+    if (i == 2) draw_line_colour(x0 - 10, y0 - 5, x0 + 10, y0 + 5, c_red, c_white);
+    if (i == 3) draw_line_width_colour(x0 - 10, y0 - 5, x0 + 10, y0 + 5, 3, c_red, c_white);
+    if (i == 4) draw_triangle_colour(x0, y0 - 10, x0 + 10, y0 + 10, x0 - 10, y0 + 10, c_red, c_white, c, false);
+    if (i == 5) draw_circle_colour(x0, y0, 10, c_red, c_white, false);
+    if (i == 6) draw_circle_colour(x0, y0, 10, c_red, c_white, true);
+    if (i == 7) draw_sprite_general(s_big, 0, 0, 0, 16, 16, x0 - 8, y0 - 8, 1, 1, 0, c_red, c_white, c, c_black, 1);
+}
+texture_set_interpolation(true);
+for (i = 0; i < 12; i += 1) {
+    d8_cell();
+    x0 = global.cx - 8;
+    y0 = global.cy - 8;
+    if (i == 0) draw_sprite(s_big, 0, x0, y0);
+    if (i == 1) draw_sprite(s_big, 0, x0 + 0.5, y0);
+    if (i == 2) draw_sprite(s_big, 0, x0 + 0.25, y0 + 0.75);
+    if (i == 3) draw_sprite_ext(s_big, 0, x0, y0, 1.5, 1.5, 0, c_white, 1);
+    if (i == 4) draw_sprite_ext(s_big, 0, x0, y0, 0.5, 0.5, 0, c_white, 1);
+    if (i == 5) draw_sprite_ext(s_big, 0, x0 + 8, y0 + 8, 1, 1, 90, c_white, 1);
+    if (i == 6) draw_sprite_ext(s_big, 0, x0 + 8, y0 + 8, 1, 1, 30, c_white, 1);
+    if (i == 7) draw_sprite_ext(s_mid, 0, x0 + 8, y0 + 8, 2, 2, 0, c_white, 1);
+    if (i == 8) draw_sprite_part(s_big, 0, 2, 3, 9, 8, x0, y0);
+    if (i == 9) draw_sprite_part_ext(s_big, 0, 2, 3, 9, 8, x0, y0, 1.5, 1.5, c_white, 1);
+    if (i == 10) draw_sprite_stretched(s_big, 0, x0, y0, 21, 13);
+    if (i == 11) draw_sprite_ext(s_dir, 0, x0, y0, 3, 3, 0, c, 0.5);
+}
+texture_set_interpolation(false);
+for (i = 0; i < 8; i += 1) {
+    d8_cell();
+    x0 = global.cx - 8;
+    y0 = global.cy - 8;
+    draw_set_blend_mode(i mod 4);
+    if (i < 4) draw_sprite_ext(s_big, 0, x0, y0, 1, 1, 0, c, 1);
+    else draw_sprite_ext(s_big, 0, x0, y0, 1, 1, 0, c, 0.5);
+    draw_set_blend_mode(0);
+}
+
+@script d8_sheet_text
+var i, h, v, f, fixed, x0, y0, c;
+c = make_colour_rgb(200, 100, 50);
+f = font_add_sprite(s_glyphs, 65, true, 1);
+fixed = font_add_sprite(s_glyphs, 65, false, 2);
+draw_set_colour(c_white);
+draw_set_font(f);
+m("width ABCD", string_width("ABCD"));
+m("height ABCD", string_height("ABCD"));
+m("width two lines", string_width("AB#ACD"));
+m("height two lines", string_height("AB#ACD"));
+m("width A B", string_width("A B"));
+m("width empty", string_width(""));
+m("height empty", string_height(""));
+m("width_ext", string_width_ext("AB C D ABCD", 9, 14));
+m("height_ext", string_height_ext("AB C D ABCD", 9, 14));
+m("height_ext -1", string_height_ext("AB C D ABCD", -1, 14));
+for (i = 0; i < 4; i += 1) {
+    for (h = 0; h < 3; h += 1) {
+        for (v = 0; v < 3; v += 1) {
+            d8_cell();
+            x0 = global.cx;
+            y0 = global.cy;
+            draw_set_halign(h);
+            draw_set_valign(v);
+            if (i == 0) draw_text(x0, y0, "ABC");
+            if (i == 1) draw_text(x0 + 0.5, y0 + 0.5, "ABCD");
+            if (i == 2) draw_text(x0, y0, "AB#CC#D");
+            if (i == 3) {
+                draw_set_font(fixed);
+                draw_text(x0, y0, "ACB");
+                draw_set_font(f);
+            }
+        }
+    }
+}
+for (h = 0; h < 3; h += 1) {
+    draw_set_halign(h);
+    draw_set_valign(h);
+    d8_cell();
+    draw_text_ext(global.cx, global.cy, "AB C D AB", 9, 14);
+    d8_cell();
+    draw_text_ext(global.cx, global.cy, "AB C D AB", -1, 20);
+    d8_cell();
+    draw_text_transformed(global.cx, global.cy, "ABC", 1.5, 1.5, 0);
+    d8_cell();
+    draw_text_transformed(global.cx, global.cy, "ABC", 1, 1, 90);
+    d8_cell();
+    draw_text_transformed(global.cx, global.cy, "ABC", 1, 1, 180);
+    d8_cell();
+    draw_text_transformed(global.cx, global.cy, "AB#C", 1, 1, 45);
+    d8_cell();
+    draw_text_transformed(global.cx + 0.5, global.cy, "AB#C", 2, 1, 270);
+}
+draw_set_halign(0);
+draw_set_valign(0);
+d8_cell();
+draw_text_colour(global.cx, global.cy, "ABC", c, c, c, c, 0.5);
+d8_cell();
+draw_set_colour(c);
+draw_text(global.cx, global.cy, "ABC");
+draw_set_colour(c_white);
+
+@script d8_sheet_surfaces
+// Surfaces and backgrounds: argument0 is a 16x12 surface with see-through parts, argument1 a background made from it
+var i, k, x0, y0, c;
+c = make_colour_rgb(200, 100, 50);
+for (k = 0; k < 2; k += 1) {
+    for (i = 0; i < 16; i += 1) {
+        d8_cell();
+        x0 = global.cx;
+        y0 = global.cy;
+        if (k == 0) {
+            if (i == 0) draw_surface(argument0, x0, y0);
+            if (i == 1) draw_surface(argument0, x0 + 0.5, y0 + 0.5);
+            if (i == 2) draw_surface(argument0, x0 - 0.3, y0 - 0.7);
+            if (i == 3) draw_surface_ext(argument0, x0, y0, 1, 1, 90, c_white, 1);
+            if (i == 4) draw_surface_ext(argument0, x0, y0, 1, 1, 180, c_white, 1);
+            if (i == 5) draw_surface_ext(argument0, x0, y0, 1, 1, 270, c_white, 1);
+            if (i == 6) draw_surface_ext(argument0, x0, y0, -1, -1, 0, c_white, 1);
+            if (i == 7) draw_surface_ext(argument0, x0, y0, 1.5, 1.5, 30, c, 0.5);
+            if (i == 8) draw_surface_part(argument0, 2, 3, 9, 6, x0, y0);
+            if (i == 9) draw_surface_part(argument0, 2.5, 3.5, 9.5, 6.5, x0 + 0.5, y0);
+            if (i == 10) draw_surface_part_ext(argument0, 2, 3, 9, 6, x0, y0, 2, 1.5, c_white, 1);
+            if (i == 11) draw_surface_part_ext(argument0, 2, 3, 9, 6, x0, y0, -1, 1, c_white, 0.5);
+            if (i == 12) draw_surface_stretched(argument0, x0 - 10, y0 - 10, 24, 24);
+            if (i == 13) draw_surface_stretched(argument0, x0 - 10, y0 - 10, 10.5, 20.5);
+            if (i == 14) draw_surface_stretched_ext(argument0, x0 - 10, y0 - 10, 8, 30, c, 0.75);
+            if (i == 15) draw_surface_ext(argument0, x0, y0, 0.5, 0.5, 0, c_white, 1);
+        }
+        else {
+            if (i == 0) draw_background(argument1, x0, y0);
+            if (i == 1) draw_background(argument1, x0 + 0.5, y0 + 0.5);
+            if (i == 2) draw_background(argument1, x0 - 0.3, y0 - 0.7);
+            if (i == 3) draw_background_ext(argument1, x0, y0, 1, 1, 90, c_white, 1);
+            if (i == 4) draw_background_ext(argument1, x0, y0, 1, 1, 180, c_white, 1);
+            if (i == 5) draw_background_ext(argument1, x0, y0, 1, 1, 270, c_white, 1);
+            if (i == 6) draw_background_ext(argument1, x0, y0, -1, -1, 0, c_white, 1);
+            if (i == 7) draw_background_ext(argument1, x0, y0, 1.5, 1.5, 30, c, 0.5);
+            if (i == 8) draw_background_part(argument1, 2, 3, 9, 6, x0, y0);
+            if (i == 9) draw_background_part(argument1, 2.5, 3.5, 9.5, 6.5, x0 + 0.5, y0);
+            if (i == 10) draw_background_part_ext(argument1, 2, 3, 9, 6, x0, y0, 2, 1.5, c_white, 1);
+            if (i == 11) draw_background_part_ext(argument1, 2, 3, 9, 6, x0, y0, -1, 1, c_white, 0.5);
+            if (i == 12) draw_background_stretched(argument1, x0 - 10, y0 - 10, 24, 24);
+            if (i == 13) draw_background_stretched(argument1, x0 - 10, y0 - 10, 10.5, 20.5);
+            if (i == 14) draw_background_stretched_ext(argument1, x0 - 10, y0 - 10, 8, 30, c, 0.75);
+            if (i == 15) draw_background_ext(argument1, x0, y0, 0.5, 0.5, 0, c_white, 1);
+        }
+    }
+}
+
+@script d8_tiled
+// Tiled drawing covers everything, so each way gets a small surface of its own
+var s;
+s = surface_create(60, 50);
+surface_set_target(s);
+draw_clear_alpha(c_black, 0);
+if (argument0 == 0) draw_sprite_tiled(s_mid, 0, 5, 3);
+if (argument0 == 1) draw_sprite_tiled(s_mid, 0, 5.5, -3.5);
+if (argument0 == 2) draw_sprite_tiled_ext(s_big, 0, 4, 6, 0.75, 1.25, c_white, 0.5);
+if (argument0 == 3) draw_background_tiled(argument1, 5, 3);
+if (argument0 == 4) draw_background_tiled_ext(argument1, 5.5, 3.25, 1.5, 0.5, c_white, 1);
+surface_reset_target();
+surface_save(s, "draw8_tiled" + string(argument0) + ".png");
+surface_free(s);
+
+@object o_d8_draw
+@event create
+n = 0;
+@event step
+global.group = "draw8";
+if (n >= 1 && n <= 5) {
+    d8_begin();
+    if (n == 1) d8_sheet_turned();
+    if (n == 2) d8_sheet_parts();
+    if (n == 3) d8_sheet_shapes();
+    if (n == 4) d8_sheet_primitives();
+    if (n == 5) d8_sheet_text();
+    d8_end(string(n));
+}
+if (n == 6) {
+    global.d8_small = surface_create(16, 12);
+    surface_set_target(global.d8_small);
+    draw_clear_alpha(c_black, 0);
+    draw_sprite_part(s_big, 0, 0, 0, 16, 8, 0, 0);
+    draw_sprite_ext(s_big, 0, 8, 2, 1, 1, 0, c_white, 0.5);
+    surface_reset_target();
+    surface_save(global.d8_small, "draw8_small.png");
+    global.d8_back = background_create_from_surface(global.d8_small, 0, 0, 16, 12, false, false);
+    m("background", string(background_get_width(global.d8_back)) + " " + string(background_get_height(global.d8_back)));
+}
+if (n == 7) {
+    d8_begin();
+    d8_sheet_surfaces(global.d8_small, global.d8_back);
+    d8_end("6");
+    var i;
+    for (i = 0; i < 5; i += 1) d8_tiled(i, global.d8_back);
+}
+if (n == 8) room_goto_next();
+@event step_end
+n += 1;
+
+// view8: the same through views: the picture of the room (the application surface) with the view scaled, moved by
+// fractions, and turned, with tiles and a room background
+@object o_d8_view
+@event create
+n = 0;
+view_enabled = true;
+view_visible[0] = true;
+view_xport[0] = 0;
+view_yport[0] = 0;
+view_wport[0] = 320;
+view_hport[0] = 240;
+view_xview[0] = 0;
+view_yview[0] = 0;
+view_wview[0] = 320;
+view_hview[0] = 240;
+@event step
+var t;
+global.group = "view8";
+if (n == 0) {
+    t = tile_add(global.d8_back, 0, 0, 16, 12, 70, 5, 1000);
+    t = tile_add(global.d8_back, 2, 3, 8, 6, 70, 25, 1000);
+    tile_set_scale(t, 1.5, 2);
+    t = tile_add(global.d8_back, 0, 0, 16, 12, 110, 45, 1000);
+    tile_set_scale(t, -1, 1);
+    t = tile_add(global.d8_back, 0, 0, 16, 12, 70, 45, 1000);
+    tile_set_alpha(t, 0.5);
+}
+if (n >= 2 && n <= 7) {
+    surface_save(application_surface, "draw8_view" + string(n - 1) + ".png");
+    m("app surface", string(surface_get_width(application_surface)) + " " + string(surface_get_height(application_surface)));
+}
+if (n == 1) { view_wview[0] = 160; view_hview[0] = 120; }
+if (n == 2) { view_xview[0] = 10.5; view_yview[0] = 5.25; }
+if (n == 3) { view_xview[0] = 0; view_yview[0] = 0; view_wview[0] = 107; view_hview[0] = 80; }
+if (n == 4) { view_wview[0] = 640; view_hview[0] = 480; }
+if (n == 5) {
+    view_wview[0] = 320;
+    view_hview[0] = 240;
+    background_index[0] = global.d8_back;
+    background_visible[0] = true;
+    background_htiled[0] = true;
+    background_vtiled[0] = true;
+    background_x[0] = 3.5;
+    background_y[0] = -2;
+}
+if (n == 6) {
+    view_wview[0] = 160;
+    view_hview[0] = 120;
+    view_angle[0] = 30;
+}
+if (n == 8) room_goto_next();
+@event draw
+draw_set_colour(c_white);
+draw_sprite(s_big, 0, 40, 30);
+draw_sprite(s_dir, 0, 20.5, 20.5);
+draw_sprite_ext(s_mid, 0, 60, 50, 1, 1, 90, c_white, 1);
+draw_sprite_ext(s_big, 0, 80, 70, 1, 1, 45, c_white, 1);
+draw_sprite_ext(s_big, 0, 30, 60, -1, 1, 180, c_white, 1);
+draw_rectangle(5, 5, 15, 15, false);
+draw_rectangle(5, 20, 15, 30, true);
+draw_line(5, 40, 25, 50);
+draw_circle(90, 20, 8, false);
+draw_circle(90, 40, 8, true);
+draw_point(50, 10);
+draw_background(global.d8_back, 45, 5);
+@event step_end
+n += 1;
+
+// ---------------------------------------------------------------- round 9
+// alpha9: what draw_set_alpha and draw_set_colour do to pictures. With them at 0.5 and red, image_alpha at 0.25 or 0.75
+// and image_blend blue, each way of drawing puts a white picture on black
+@sprite s_white 16 16 0 0
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+################
+
+@sprite s_colours 4 4 0 0
+rrrr
+rrrr
+rrrr
+rrrr
+---
+gggg
+gggg
+gggg
+gggg
+---
+bbbb
+bbbb
+bbbb
+bbbb
+---
+yyyy
+yyyy
+yyyy
+yyyy
+---
+mmmm
+mmmm
+mmmm
+mmmm
+
+@script a9_draw
+// Draws in way argument0 and returns its name
+var w, s, b, f, t;
+w = argument0;
+s = s_white;
+b = global.a9_back;
+f = global.a9_surf;
+if (w == 0) { draw_self(); return "draw_self"; }
+if (w == 1) { draw_sprite(s, 0, 0, 0); return "draw_sprite"; }
+if (w == 2) { draw_sprite(s, -1, 0, 0); return "draw_sprite -1"; }
+if (w == 3) { draw_sprite_ext(s, 0, 0, 0, 1, 1, 0, c_white, 1); return "draw_sprite_ext alpha 1"; }
+if (w == 4) { draw_sprite_ext(s, 0, 0, 0, 1, 1, 0, c_lime, 0.75); return "draw_sprite_ext"; }
+if (w == 5) { draw_sprite_part(s, 0, 0, 0, 16, 16, 0, 0); return "draw_sprite_part"; }
+if (w == 6) { draw_sprite_part_ext(s, 0, 0, 0, 16, 16, 0, 0, 1, 1, c_lime, 0.75); return "draw_sprite_part_ext"; }
+if (w == 7) { draw_sprite_stretched(s, 0, 0, 0, 16, 16); return "draw_sprite_stretched"; }
+if (w == 8) { draw_sprite_stretched_ext(s, 0, 0, 0, 16, 16, c_lime, 0.75); return "draw_sprite_stretched_ext"; }
+if (w == 9) {
+    draw_sprite_general(s, 0, 0, 0, 16, 16, 0, 0, 1, 1, 0, c_lime, c_lime, c_lime, c_lime, 0.75);
+    return "draw_sprite_general";
+}
+if (w == 10) { draw_sprite_pos(s, 0, 0, 0, 16, 0, 16, 16, 0, 16, 0.75); return "draw_sprite_pos"; }
+if (w == 11) { draw_sprite_tiled(s, 0, 0, 0); return "draw_sprite_tiled"; }
+if (w == 12) { draw_sprite_tiled_ext(s, 0, 0, 0, 1, 1, c_lime, 0.75); return "draw_sprite_tiled_ext"; }
+if (w == 13) { draw_background(b, 0, 0); return "draw_background"; }
+if (w == 14) { draw_background_ext(b, 0, 0, 1, 1, 0, c_lime, 0.75); return "draw_background_ext"; }
+if (w == 15) { draw_background_part(b, 0, 0, 16, 16, 0, 0); return "draw_background_part"; }
+if (w == 16) { draw_background_part_ext(b, 0, 0, 16, 16, 0, 0, 1, 1, c_lime, 0.75); return "draw_background_part_ext"; }
+if (w == 17) { draw_background_stretched(b, 0, 0, 16, 16); return "draw_background_stretched"; }
+if (w == 18) { draw_background_stretched_ext(b, 0, 0, 16, 16, c_lime, 0.75); return "draw_background_stretched_ext"; }
+if (w == 19) {
+    draw_background_general(b, 0, 0, 16, 16, 0, 0, 1, 1, 0, c_lime, c_lime, c_lime, c_lime, 0.75);
+    return "draw_background_general";
+}
+if (w == 20) { draw_background_tiled(b, 0, 0); return "draw_background_tiled"; }
+if (w == 21) { draw_background_tiled_ext(b, 0, 0, 1, 1, c_lime, 0.75); return "draw_background_tiled_ext"; }
+if (w == 22) { draw_surface(f, 0, 0); return "draw_surface"; }
+if (w == 23) { draw_surface_ext(f, 0, 0, 1, 1, 0, c_lime, 0.75); return "draw_surface_ext"; }
+if (w == 24) { draw_surface_part(f, 0, 0, 16, 16, 0, 0); return "draw_surface_part"; }
+if (w == 25) { draw_surface_part_ext(f, 0, 0, 16, 16, 0, 0, 1, 1, c_lime, 0.75); return "draw_surface_part_ext"; }
+if (w == 26) { draw_surface_stretched(f, 0, 0, 16, 16); return "draw_surface_stretched"; }
+if (w == 27) { draw_surface_stretched_ext(f, 0, 0, 16, 16, c_lime, 0.75); return "draw_surface_stretched_ext"; }
+if (w == 28) {
+    draw_surface_general(f, 0, 0, 16, 16, 0, 0, 1, 1, 0, c_lime, c_lime, c_lime, c_lime, 0.75);
+    return "draw_surface_general";
+}
+if (w == 29) { draw_surface_tiled(f, 0, 0); return "draw_surface_tiled"; }
+if (w == 30) { draw_surface_tiled_ext(f, 0, 0, 1, 1, c_lime, 0.75); return "draw_surface_tiled_ext"; }
+if (w == 31) { draw_rectangle(0, 0, 16, 16, false); return "draw_rectangle"; }
+if (w == 32) { draw_rectangle_colour(0, 0, 16, 16, c_lime, c_lime, c_lime, c_lime, false); return "draw_rectangle_colour"; }
+if (w == 33) { draw_circle(8, 8, 8, false); return "draw_circle"; }
+if (w == 34) { draw_circle_colour(8, 8, 8, c_lime, c_lime, false); return "draw_circle_colour"; }
+if (w == 35) { draw_triangle(-20, -20, 40, -20, 0, 60, false); return "draw_triangle"; }
+if (w == 36) { draw_line_width(0, 8, 16, 8, 10); return "draw_line_width"; }
+if (w == 37) { draw_line_width_colour(0, 8, 16, 8, 10, c_lime, c_lime); return "draw_line_width_colour"; }
+if (w == 38) { draw_roundrect(0, 0, 16, 16, false); return "draw_roundrect"; }
+if (w == 39) { draw_ellipse(0, 0, 16, 16, false); return "draw_ellipse"; }
+if (w == 40) { draw_healthbar(0, 0, 16, 16, 100, c_black, c_lime, c_lime, 0, true, false); return "draw_healthbar"; }
+if (w == 41) { draw_point(8, 8); return "draw_point"; }
+if (w == 42) { draw_point_colour(8, 8, c_lime); return "draw_point_colour"; }
+if (w == 43 || w == 44) {
+    draw_primitive_begin(4);
+    if (w == 43) { draw_vertex(-20, -20); draw_vertex(40, -20); draw_vertex(0, 60); }
+    else {
+        draw_vertex_colour(-20, -20, c_lime, 0.75);
+        draw_vertex_colour(40, -20, c_lime, 0.75);
+        draw_vertex_colour(0, 60, c_lime, 0.75);
+    }
+    draw_primitive_end();
+    if (w == 43) return "draw_vertex";
+    return "draw_vertex_colour";
+}
+if (w == 45 || w == 46) {
+    t = surface_get_texture(f);
+    draw_primitive_begin_texture(5, t);
+    if (w == 45) {
+        draw_vertex_texture(0, 0, 0, 0);
+        draw_vertex_texture(16, 0, 1, 0);
+        draw_vertex_texture(0, 16, 0, 1);
+        draw_vertex_texture(16, 16, 1, 1);
+    } else {
+        draw_vertex_texture_colour(0, 0, 0, 0, c_lime, 0.75);
+        draw_vertex_texture_colour(16, 0, 1, 0, c_lime, 0.75);
+        draw_vertex_texture_colour(0, 16, 0, 1, c_lime, 0.75);
+        draw_vertex_texture_colour(16, 16, 1, 1, c_lime, 0.75);
+    }
+    draw_primitive_end();
+    if (w == 45) return "draw_vertex_texture";
+    return "draw_vertex_texture_colour";
+}
+draw_set_font(global.a9_font);
+if (w == 47) { draw_text(0, 0, "A"); return "draw_text"; }
+if (w == 48) { draw_text_colour(0, 0, "A", c_lime, c_lime, c_lime, c_lime, 0.75); return "draw_text_colour"; }
+if (w == 49) { draw_text_ext(0, 0, "A", -1, -1); return "draw_text_ext"; }
+if (w == 50) { draw_text_transformed(0, 0, "A", 1, 1, 0); return "draw_text_transformed"; }
+if (w == 51) {
+    draw_text_ext_transformed_colour(0, 0, "A", -1, -1, 1, 1, 0, c_lime, c_lime, c_lime, c_lime, 0.75);
+    return "draw_text_ext_transformed_colour";
+}
+if (w == 52) { part_system_drawit(global.a9_parts); return "part_system_drawit"; }
+return "";
+
+@script a9_pixels
+// What the room's picture shows of each thing drawn with the alpha left at 0.5
+var a;
+a = application_surface;
+m(argument0 + " plain 0.25", surface_getpixel_ext(a, 48, 48));
+m(argument0 + " plain 0.75 lime", surface_getpixel_ext(a, 78, 48));
+m(argument0 + " plain 1", surface_getpixel_ext(a, 108, 48));
+m(argument0 + " drawn", surface_getpixel_ext(a, 138, 48));
+m(argument0 + " tile", surface_getpixel_ext(a, 168, 48));
+m(argument0 + " tile 0.75", surface_getpixel_ext(a, 198, 48));
+m(argument0 + " background", surface_getpixel_ext(a, 48, 88));
+m(argument0 + " foreground", surface_getpixel_ext(a, 78, 88));
+m(argument0 + " background 0.5 lime", surface_getpixel_ext(a, 138, 88));
+m(argument0 + " particle", surface_getpixel_ext(a, 108, 88));
+m(argument0 + " nothing", surface_getpixel_ext(a, 5, 200));
+m(argument0 + " alpha", draw_get_alpha());
+m(argument0 + " colour", draw_get_colour());
+
+@object o_a9_plain sprite=s_white
+
+@object o_a9_drawn sprite=s_white depth=-5
+@event draw
+draw_sprite(s_white, 0, x, y);
+
+@object o_a9_left depth=1000
+@event create
+mode = 0;
+@event draw
+if (mode == 1) {
+    draw_set_alpha(0.5);
+    draw_set_colour(c_red);
+    mode = 2;
+}
+
+@object o_a9 sprite=s_white
+@event create
+n = 0;
+@event step
+global.group = "alpha9";
+if (n == 1) {
+    var i, k, s, name, t;
+    global.a9_surf = surface_create(16, 16);
+    surface_set_target(global.a9_surf);
+    draw_clear_alpha(c_white, 1);
+    surface_reset_target();
+    global.a9_back = background_create_from_surface(global.a9_surf, 0, 0, 16, 16, false, false);
+    global.a9_font = font_add_sprite(s_white, 65, false, 0);
+    t = part_type_create();
+    part_type_sprite(t, s_white, false, false, false);
+    part_type_life(t, 1000, 1000);
+    global.a9_type = t;
+    global.a9_parts = part_system_create();
+    part_system_automatic_draw(global.a9_parts, false);
+    part_system_automatic_update(global.a9_parts, false);
+    part_particles_create(global.a9_parts, 0, 0, t, 1);
+    s = surface_create(16, 16);
+    for (k = 0; k < 2; k += 1) {
+        for (i = 0; i <= 52; i += 1) {
+            surface_set_target(s);
+            draw_clear_alpha(c_black, 1);
+            image_alpha = 0.25 + k * 0.5;
+            image_blend = c_blue;
+            draw_set_alpha(0.5);
+            draw_set_colour(c_red);
+            name = a9_draw(i);
+            draw_set_alpha(1);
+            draw_set_colour(c_white);
+            surface_reset_target();
+            m(name + " " + string(k), surface_getpixel_ext(s, 8, 8));
+        }
+    }
+    draw_set_alpha(1.5);
+    m("alpha 1.5", draw_get_alpha());
+    draw_set_alpha(-1);
+    m("alpha -1", draw_get_alpha());
+    draw_set_alpha(0.3);
+    m("alpha 0.3", draw_get_alpha());
+    draw_set_alpha(1);
+    draw_set_colour(-1);
+    m("colour -1", draw_get_colour());
+    draw_set_colour(33554431);
+    m("colour 33554431", draw_get_colour());
+    draw_set_colour(c_white);
+    surface_free(s);
+    part_system_automatic_draw(global.a9_parts, true);
+    part_system_depth(global.a9_parts, -20);
+    part_system_position(global.a9_parts, 100, 80);
+}
+if (n == 2) {
+    var i, t;
+    i = instance_create(40, 40, o_a9_plain);
+    i.image_alpha = 0.25;
+    i = instance_create(70, 40, o_a9_plain);
+    i.image_alpha = 0.75;
+    i.image_blend = c_lime;
+    instance_create(100, 40, o_a9_plain);
+    instance_create(130, 40, o_a9_drawn);
+    t = tile_add(global.a9_back, 0, 0, 16, 16, 160, 40, 500);
+    t = tile_add(global.a9_back, 0, 0, 16, 16, 190, 40, 500);
+    tile_set_alpha(t, 0.75);
+    for (i = 0; i < 2; i += 1) {
+        background_index[i] = global.a9_back;
+        background_visible[i] = true;
+        background_htiled[i] = false;
+        background_vtiled[i] = false;
+        background_x[i] = 40 + i * 30;
+        background_y[i] = 80;
+    }
+    background_foreground[1] = true;
+    background_index[2] = global.a9_back;
+    background_visible[2] = true;
+    background_htiled[2] = false;
+    background_vtiled[2] = false;
+    background_x[2] = 130;
+    background_y[2] = 80;
+    background_alpha[2] = 0.5;
+    background_blend[2] = c_lime;
+    instance_create(0, 0, o_a9_left);
+}
+if (n == 4) {
+    a9_pixels("before");
+    o_a9_left.mode = 1;
+}
+if (n == 5) a9_pixels("same frame");
+if (n == 6) a9_pixels("next frame");
+if (n == 7) {
+    part_system_destroy(global.a9_parts);
+    room_goto_next();
+}
+@event draw
+nothing();
+@event draw_gui
+if (n >= 4 && n <= 6) {
+    m("gui alpha", draw_get_alpha());
+    m("gui colour", draw_get_colour());
+    m("gui pixel plain 1", draw_getpixel(108, 48));
+    m("gui pixel nothing", draw_getpixel(5, 200));
+}
+@event step_end
+n += 1;
+
+// blend9: the blend modes on opaque, half transparent and empty surfaces, blending switched off, fog, and which colours
+// are written. Every value is the pixel after drawing
+@script b9_clear
+// The surface argument0 as target, filled in way argument1
+surface_set_target(argument0);
+if (argument1 == 0) draw_clear_alpha(make_colour_rgb(100, 150, 200), 1);
+if (argument1 == 1) draw_clear_alpha(make_colour_rgb(100, 150, 200), 0.5);
+if (argument1 == 2) draw_clear_alpha(c_black, 0);
+
+@script b9_pixel
+surface_reset_target();
+return string(surface_getpixel_ext(argument0, 8, 8)) + " ";
+
+@object o_b9 sprite=s_white
+@event create
+global.group = "alpha9";
+m("next room alpha", draw_get_alpha());
+m("next room colour", draw_get_colour());
+draw_set_alpha(1);
+draw_set_colour(c_white);
+n = 0;
+@event step
+global.group = "blend9";
+if (n == 1) {
+    var s, c, i, j, k, line, fs, fe, d;
+    s = surface_create(16, 16);
+    c = make_colour_rgb(200, 100, 50);
+    for (i = 0; i < 4; i += 1) {
+        for (j = 0; j < 3; j += 1) {
+            line = "";
+            for (k = 0; k < 5; k += 1) {
+                b9_clear(s, j);
+                draw_set_blend_mode(i);
+                draw_sprite_ext(s_white, 0, 0, 0, 1, 1, 0, c, k / 4);
+                draw_set_blend_mode(0);
+                line += b9_pixel(s);
+            }
+            m("mode " + string(i) + " on " + string(j), line);
+        }
+    }
+    for (i = 1; i <= 11; i += 1) {
+        line = "";
+        for (j = 1; j <= 10; j += 1) {
+            b9_clear(s, 1);
+            draw_set_blend_mode_ext(i, j);
+            draw_sprite_ext(s_white, 0, 0, 0, 1, 1, 0, c, 0.75);
+            draw_set_blend_mode(0);
+            line += b9_pixel(s);
+        }
+        m("ext " + string(i), line);
+    }
+    for (j = 0; j < 3; j += 1) {
+        b9_clear(s, j);
+        draw_enable_alphablend(false);
+        draw_sprite_ext(s_white, 0, 0, 0, 1, 1, 0, c, 0.5);
+        draw_enable_alphablend(true);
+        m("blending off on " + string(j), b9_pixel(s));
+    }
+    for (j = 0; j < 3; j += 1) {
+        line = "";
+        for (i = 0; i < 16; i += 1) {
+            b9_clear(s, j);
+            draw_set_colour_write_enable(i & 1, i & 2, i & 4, i & 8);
+            draw_sprite_ext(s_white, 0, 0, 0, 1, 1, 0, c, 0.5);
+            draw_set_colour_write_enable(true, true, true, true);
+            line += b9_pixel(s);
+        }
+        m("write enable on " + string(j), line);
+    }
+    fs[0] = 0; fe[0] = 0;
+    fs[1] = 0; fe[1] = 1;
+    fs[2] = 1; fe[2] = 2;
+    fs[3] = 0; fe[3] = 100000;
+    fs[4] = -1; fe[4] = 0;
+    fs[5] = -100000; fe[5] = 100000;
+    fs[6] = 2; fe[6] = 1;
+    for (i = 0; i < 7; i += 1) {
+        line = "";
+        for (k = 0; k < 7; k += 1) {
+            b9_clear(s, 0);
+            d3d_set_fog(true, c, fs[i], fe[i]);
+            image_blend = c_yellow;
+            image_alpha = 0.5;
+            if (k == 0) draw_sprite(s_white, 0, 0, 0);
+            if (k == 1) draw_sprite_ext(s_white, 0, 0, 0, 1, 1, 0, c_yellow, 0.5);
+            if (k == 2) draw_self();
+            if (k == 3) draw_rectangle(0, 0, 16, 16, false);
+            if (k == 4) draw_background(global.a9_back, 0, 0);
+            if (k == 5) draw_surface(global.a9_surf, 0, 0);
+            if (k == 6) { draw_set_font(global.a9_font); draw_text(0, 0, "A"); }
+            d3d_set_fog(false, c, 0, 0);
+            line += b9_pixel(s);
+        }
+        m("fog " + string(fs[i]) + " " + string(fe[i]), line);
+    }
+    surface_free(s);
+}
+if (n == 2) {
+    // Pictures: shapes with several colours, textures on primitives, surface_copy
+    var s, c1, c2, c3, c4, t, u, i, k, x0, y0;
+    c1 = make_colour_rgb(255, 0, 0);
+    c2 = make_colour_rgb(0, 255, 0);
+    c3 = make_colour_rgb(0, 0, 255);
+    c4 = make_colour_rgb(255, 255, 0);
+    d8_begin();
+    for (i = 0; i < 16; i += 1) {
+        d8_cell();
+        x0 = global.cx;
+        y0 = global.cy;
+        if (i == 0) draw_rectangle_colour(x0 - 15, y0 - 12, x0 + 15, y0 + 12, c1, c2, c3, c4, false);
+        if (i == 1) draw_rectangle_colour(x0 - 15, y0 - 12, x0 + 15, y0 + 12, c1, c2, c3, c4, true);
+        if (i == 2) draw_circle_colour(x0, y0, 14, c1, c3, false);
+        if (i == 3) draw_circle_colour(x0, y0, 14, c1, c3, true);
+        if (i == 4) draw_ellipse_colour(x0 - 15, y0 - 9, x0 + 15, y0 + 9, c1, c3, false);
+        if (i == 5) draw_ellipse_colour(x0 - 15, y0 - 9, x0 + 15, y0 + 9, c1, c3, true);
+        if (i == 6) draw_triangle_colour(x0 - 12, y0 - 12, x0 + 12, y0 - 8, x0, y0 + 14, c1, c2, c3, false);
+        if (i == 7) draw_triangle_colour(x0 - 12, y0 - 12, x0 + 12, y0 - 8, x0, y0 + 14, c1, c2, c3, true);
+        if (i == 8) draw_roundrect_colour(x0 - 14, y0 - 12, x0 + 14, y0 + 12, c1, c3, false);
+        if (i == 9) draw_roundrect_colour(x0 - 14, y0 - 12, x0 + 14, y0 + 12, c1, c3, true);
+        if (i == 10) draw_line_colour(x0 - 14, y0 - 12, x0 + 14, y0 + 12, c1, c3);
+        if (i == 11) draw_line_width_colour(x0 - 14, y0 - 12, x0 + 14, y0 + 12, 5, c1, c3);
+        if (i == 12) draw_healthbar(x0 - 14, y0 - 5, x0 + 14, y0 + 5, 60, c3, c1, c2, 0, true, true);
+        if (i == 13) draw_healthbar(x0 - 14, y0 - 5, x0 + 14, y0 + 5, 25, c3, c1, c2, 1, true, false);
+        if (i == 14) draw_sprite_general(s_white, 0, 0, 0, 16, 16, x0 - 12, y0 - 12, 1.5, 1.5, 0, c1, c2, c3, c4, 0.8);
+        if (i == 15) { draw_set_font(global.a9_font); draw_text_colour(x0 - 8, y0 - 8, "A", c1, c2, c3, c4, 1); }
+    }
+    for (i = 0; i < 8; i += 1) {
+        d8_cell();
+        x0 = global.cx;
+        y0 = global.cy;
+        if (i < 2) t = sprite_get_texture(s_big, 0);
+        if (i >= 2 && i < 4) t = background_get_texture(global.d8_back);
+        if (i >= 4) t = surface_get_texture(global.d8_small);
+        k = 1;
+        if (i == 5) k = 0.5;
+        if (i == 6) k = 2;
+        if (i == 7) texture_set_repeat(true);
+        if (i == 7) k = 2;
+        draw_primitive_begin_texture(5, t);
+        draw_vertex_texture_colour(x0 - 12, y0 - 12, 0, 0, c_white, 1);
+        draw_vertex_texture_colour(x0 + 12, y0 - 12, k, 0, c_white, 1);
+        draw_vertex_texture_colour(x0 - 12, y0 + 12, 0, k, c_white, 1 - (i & 1));
+        draw_vertex_texture_colour(x0 + 12, y0 + 12, k, k, c_white, 1);
+        draw_primitive_end();
+        texture_set_repeat(false);
+    }
+    d8_end("9colours");
+    m("sprite texture width", texture_get_width(sprite_get_texture(s_big, 0)));
+    m("sprite texture height", texture_get_height(sprite_get_texture(s_big, 0)));
+    m("surface texture width", texture_get_width(surface_get_texture(global.d8_small)));
+    s = surface_create(40, 30);
+    surface_set_target(s);
+    draw_clear_alpha(c1, 1);
+    surface_reset_target();
+    surface_copy(s, 3, 4, global.d8_small);
+    surface_copy_part(s, 20, 10, global.d8_small, 2, 2, 7, 5);
+    surface_save(s, "draw8_9copy.png");
+    surface_free(s);
+    // A surface drawn on with its own projection, as Traverse The Harvest's canvas does, and one set as target after it
+    s = surface_create(64, 48);
+    for (i = 0; i < 3; i += 1) {
+        surface_set_target(s);
+        draw_clear_alpha(make_colour_rgb(40, 60, 80), 1);
+        if (i == 0) d3d_set_projection_ortho(10, 5, 80, 60, 0);
+        if (i == 1) d3d_set_projection_ortho(10, 5, 80, 60, 30);
+        draw_sprite(s_big, 0, 20, 15);
+        draw_rectangle(50, 30, 60, 40, false);
+        draw_line(12, 50, 45, 40);
+        surface_reset_target();
+        surface_save(s, "draw8_9ortho" + string(i) + ".png");
+    }
+    surface_free(s);
+}
+if (n == 3) {
+    global.group = "colour9";
+    var h, i, j, hs, ss, vs, line, c, d, a;
+    hs[0] = 0; hs[1] = 1; hs[2] = 10; hs[3] = 21; hs[4] = 42; hs[5] = 43; hs[6] = 64; hs[7] = 85; hs[8] = 86;
+    hs[9] = 107; hs[10] = 128; hs[11] = 149; hs[12] = 170; hs[13] = 171; hs[14] = 192; hs[15] = 213; hs[16] = 234;
+    hs[17] = 254; hs[18] = 255; hs[19] = 256; hs[20] = 300; hs[21] = -10; hs[22] = 127.5;
+    ss[0] = 0; ss[1] = 64; ss[2] = 128; ss[3] = 200; ss[4] = 255; ss[5] = 300;
+    vs[0] = 0; vs[1] = 99; vs[2] = 200; vs[3] = 255; vs[4] = 280; vs[5] = -5;
+    for (h = 0; h < 23; h += 1) {
+        line = "";
+        for (i = 0; i < 6; i += 1) for (j = 0; j < 6; j += 1) line += string(make_colour_hsv(hs[h], ss[i], vs[j])) + " ";
+        m("hsv " + string(hs[h]), line);
+    }
+    for (i = 0; i < 24; i += 1) {
+        c = (i * 1037383 + 12345) mod 16777216;
+        d = (i * 7368787 + 999) mod 16777216;
+        line = string(c) + ": " + hex(colour_get_hue(c)) + " " + hex(colour_get_saturation(c)) + " " + hex(colour_get_value(c));
+        line += " merged with " + string(d) + ":";
+        for (j = 0; j <= 10; j += 1) line += " " + string(merge_colour(c, d, j / 10));
+        m("colour", line + " " + string(merge_colour(c, d, 1.5)) + " " + string(merge_colour(c, d, -0.5)));
+    }
+    m("rgb out of range", string(make_colour_rgb(300, -5, 12.7)) + " " + string(make_colour_rgb(255.9, 1.5, 2.5)));
+    m("parts of -1", string(colour_get_red(-1)) + " " + string(colour_get_green(-1)) + " " + string(colour_get_blue(-1)));
+    room_goto_next();
+}
+@event step_end
+n += 1;
+
+// part9: particles: which random numbers they use, how they age, and their pictures
+@script q9_type
+// A particle type without anything random: a white square for argument0 steps
+var t;
+t = part_type_create();
+part_type_shape(t, 2);
+part_type_size(t, 0.25, 0.25, 0, 0);
+part_type_life(t, argument0, argument0);
+return t;
+
+@script q9_next
+// The random number after what was just done, and how many particles there are
+m(argument0, string(irandom(1000000)) + " " + string(part_particles_count(global.q9)));
+part_particles_clear(global.q9);
+random_set_seed(9);
+
+@object o_q9
+@event create
+n = 0;
+live = 0;
+@event step_begin
+if (live) m("count in step_begin t" + string(n), part_particles_count(global.q9auto));
+@event step
+global.group = "part9";
+if (live) m("count in step t" + string(n), part_particles_count(global.q9auto));
+if (n == 1) {
+    var t, e, i, line;
+    global.q9 = part_system_create();
+    part_system_automatic_draw(global.q9, false);
+    part_system_automatic_update(global.q9, false);
+    random_set_seed(9);
+    q9_next("nothing");
+    t = q9_type(10);
+    part_particles_create(global.q9, 50, 50, t, 1);
+    q9_next("one fixed");
+    part_particles_create(global.q9, 50, 50, t, 3);
+    q9_next("three fixed");
+    part_particles_create_colour(global.q9, 50, 50, t, c_red, 1);
+    q9_next("one fixed with a colour");
+    part_type_life(t, 5, 10);
+    part_particles_create(global.q9, 50, 50, t, 1);
+    q9_next("random life");
+    part_type_life(t, 10, 10);
+    part_type_speed(t, 1, 3, 0, 0);
+    part_particles_create(global.q9, 50, 50, t, 1);
+    q9_next("random speed");
+    part_type_direction(t, 0, 90, 0, 0);
+    part_particles_create(global.q9, 50, 50, t, 1);
+    q9_next("random speed, direction");
+    part_type_size(t, 0.2, 0.5, 0, 0);
+    part_type_orientation(t, 0, 180, 0, 0, false);
+    part_particles_create(global.q9, 50, 50, t, 1);
+    q9_next("random speed, direction, size, angle");
+    part_type_colour_mix(t, c_red, c_blue);
+    part_particles_create(global.q9, 50, 50, t, 1);
+    q9_next("and a mixed colour");
+    part_type_colour_rgb(t, 0, 255, 0, 255, 0, 255);
+    part_particles_create(global.q9, 50, 50, t, 1);
+    q9_next("and a random rgb colour");
+    part_type_colour_hsv(t, 0, 255, 0, 255, 0, 255);
+    part_particles_create(global.q9, 50, 50, t, 1);
+    q9_next("and a random hsv colour");
+    part_type_sprite(t, s_colours, true, false, true);
+    part_particles_create(global.q9, 50, 50, t, 1);
+    q9_next("and a random frame");
+    part_particles_create(global.q9, 50, 50, t, 5);
+    random_set_seed(9);
+    part_system_update(global.q9);
+    q9_next("update of five");
+    part_type_speed(t, 1, 3, 0.1, 0.5);
+    part_type_direction(t, 0, 90, 1, 5);
+    part_particles_create(global.q9, 50, 50, t, 5);
+    random_set_seed(9);
+    part_system_update(global.q9);
+    q9_next("update of five that wiggle");
+    part_type_destroy(t);
+    t = q9_type(10);
+    e = part_emitter_create(global.q9);
+    for (i = 0; i < 12; i += 1) {
+        part_emitter_region(global.q9, e, 100, 200, 100, 150, i mod 4, i div 4);
+        part_emitter_burst(global.q9, e, t, 3);
+        q9_next("burst, shape " + string(i mod 4) + ", distribution " + string(i div 4));
+    }
+    for (i = 0; i < 6; i += 1) {
+        part_emitter_burst(global.q9, e, t, -3);
+        q9_next("burst of -3");
+        random_set_seed(20 + i);
+    }
+    part_emitter_stream(global.q9, e, t, 2);
+    q9_next("stream started");
+    part_system_update(global.q9);
+    q9_next("stream of 2 updated");
+    part_emitter_stream(global.q9, e, t, -3);
+    random_set_seed(3);
+    line = "";
+    for (i = 0; i < 20; i += 1) {
+        part_system_update(global.q9);
+        line += string(part_particles_count(global.q9)) + " ";
+    }
+    m("counts with a stream of -3", line);
+    q9_next("after it");
+    part_emitter_destroy(global.q9, e);
+    part_type_destroy(t);
+}
+if (n == 2) {
+    // The shapes, whole, turned and small, and stretched, coloured and half transparent
+    var i, j, t;
+    d8_begin();
+    for (j = 0; j < 3; j += 1) {
+        for (i = 0; i < 16; i += 1) {
+            d8_cell();
+            if (i < 14) {
+                t = part_type_create();
+                part_type_shape(t, i);
+                part_type_life(t, 5, 5);
+                part_type_size(t, 0.5, 0.5, 0, 0);
+                if (j == 1) { part_type_size(t, 0.25, 0.25, 0, 0); part_type_orientation(t, 30, 30, 0, 0, false); }
+                if (j == 2) {
+                    part_type_scale(t, 1.2, 0.4);
+                    part_type_colour1(t, make_colour_rgb(200, 100, 50));
+                    part_type_alpha1(t, 0.5);
+                }
+                part_particles_create(global.q9, global.cx, global.cy, t, 1);
+            }
+        }
+    }
+    part_system_drawit(global.q9);
+    d8_end("9shapes");
+    part_particles_clear(global.q9);
+}
+if (n == 3 || n == 4) {
+    // Particles over time, a kind in each row; n == 4 are the kinds that have something random
+    var i, t, line, rows;
+    d8_begin();
+    rows = 13;
+    if (n == 4) rows = 8;
+    for (i = 0; i < rows; i += 1) {
+        t = part_type_create();
+        part_type_shape(t, 2);
+        part_type_size(t, 0.25, 0.25, 0, 0);
+        part_type_life(t, 13, 13);
+        if (n == 3) {
+            if (i == 0) { part_type_colour1(t, make_colour_rgb(200, 100, 50)); part_type_alpha1(t, 0.5); }
+            if (i == 1) { part_type_colour2(t, c_red, c_blue); part_type_alpha2(t, 1, 0); }
+            if (i == 2) { part_type_colour3(t, c_red, c_lime, c_blue); part_type_alpha3(t, 0, 1, 0); }
+            if (i == 3) part_type_size(t, 0.1, 0.1, 0.04, 0);
+            if (i == 4) { part_type_speed(t, 2, 2, 0.1, 0); part_type_direction(t, 30, 30, 10, 0); }
+            if (i == 5) { part_type_speed(t, 1, 1, 0, 0); part_type_gravity(t, 0.1, 270); }
+            if (i == 6) part_type_orientation(t, 10, 10, 7, 0, false);
+            if (i == 7) {
+                part_type_speed(t, 1, 1, 0, 0);
+                part_type_direction(t, 0, 0, 10, 0);
+                part_type_orientation(t, 5, 5, 0, 0, true);
+            }
+            if (i == 8) { part_type_blend(t, true); part_type_alpha1(t, 0.5); part_type_colour1(t, c_red); }
+            if (i == 9) { part_type_sprite(t, s_colours, true, false, false); part_type_size(t, 2, 2, 0, 0); }
+            if (i == 10) { part_type_sprite(t, s_colours, true, true, false); part_type_size(t, 2, 2, 0, 0); }
+            if (i == 11) { part_type_sprite(t, s_colours, false, false, false); part_type_size(t, 2, 2, 0, 0); }
+            if (i == 12) { part_type_size(t, 0.3, 0.3, -0.04, 0); part_type_speed(t, 1, 1, -0.2, 0); }
+        } else {
+            if (i == 0) part_type_size(t, 0.25, 0.25, 0, 0.1);
+            if (i == 1) part_type_speed(t, 1, 1, 0, 1);
+            if (i == 2) { part_type_speed(t, 1, 1, 0, 0); part_type_direction(t, 0, 0, 0, 40); }
+            if (i == 3) part_type_orientation(t, 0, 0, 0, 30, false);
+            if (i == 4) { part_type_speed(t, 0.5, 2, 0, 0); part_type_direction(t, 0, 360, 0, 0); }
+            if (i == 5) part_type_colour_mix(t, c_red, c_blue);
+            if (i == 6) part_type_colour_hsv(t, 0, 255, 200, 255, 200, 255);
+            if (i == 7) { part_type_sprite(t, s_colours, true, false, true); part_type_size(t, 1, 3, 0, 0); }
+        }
+        random_set_seed(100 + i);
+        part_particles_create(global.q9, 20, 20 + i * 40, t, 1);
+    }
+    line = "";
+    for (i = 0; i < 16; i += 1) {
+        part_system_position(global.q9, i * 40, 0);
+        part_system_drawit(global.q9);
+        line += string(part_particles_count(global.q9)) + " ";
+        part_system_update(global.q9);
+    }
+    part_system_position(global.q9, 0, 0);
+    m("counts by age", line);
+    d8_end("9ages" + string(n - 2));
+    part_particles_clear(global.q9);
+}
+if (n == 5) {
+    // Many at once: where they are if the random numbers are the same
+    var e, t, i;
+    d8_begin();
+    t = q9_type(30);
+    e = part_emitter_create(global.q9);
+    random_set_seed(5);
+    for (i = 0; i < 12; i += 1) {
+        part_emitter_region(global.q9, e, 20 + (i mod 4) * 150, 150 + (i mod 4) * 150, 20 + (i div 4) * 200, 180 + (i div 4) * 200, i mod 4, i div 4);
+        part_emitter_burst(global.q9, e, t, 25);
+    }
+    part_system_drawit(global.q9);
+    d8_end("9bursts");
+    part_system_destroy(global.q9);
+    // One that updates itself
+    global.q9auto = part_system_create();
+    t = q9_type(3);
+    part_particles_create(global.q9auto, 50, 50, t, 1);
+    live = 1;
+}
+if (n == 11) {
+    live = 0;
+    part_system_destroy(global.q9auto);
+    room_goto_next();
+}
+@event step_end
+if (live) m("count in step_end t" + string(n), part_particles_count(global.q9auto));
+n += 1;
+@event draw
+if (live) m("count in draw t" + string(n), part_particles_count(global.q9auto));
+
+// path9: paths: their points and lengths, and instances that follow them in every way, frame by frame
+@script z9_make
+// The path argument0 of the tests
+var p, k;
+p = path_add();
+k = argument0;
+if (k == 0) {
+    path_set_kind(p, 0);
+    path_set_closed(p, false);
+    path_add_point(p, 10, 20, 100);
+    path_add_point(p, 90, 20, 100);
+    path_add_point(p, 90, 70, 100);
+    path_add_point(p, 35, 95, 100);
+}
+if (k == 1) {
+    path_set_kind(p, 1);
+    path_set_closed(p, true);
+    path_set_precision(p, 4);
+    path_add_point(p, 100, 100, 50);
+    path_add_point(p, 200, 80, 100);
+    path_add_point(p, 230, 160, 200);
+    path_add_point(p, 120, 190, 75);
+}
+if (k == 2) {
+    path_set_kind(p, 1);
+    path_set_closed(p, false);
+    path_set_precision(p, 8);
+    path_add_point(p, 0, 0, 100);
+    path_add_point(p, 33.5, 71.25, 100);
+    path_add_point(p, 80, 10, 130);
+    path_add_point(p, 127, 64, 100);
+    path_add_point(p, 60, 130, 80);
+}
+if (k == 3) {
+    path_set_kind(p, 0);
+    path_set_closed(p, true);
+    path_add_point(p, 0, 0, 100);
+    path_add_point(p, 0, 0, 100);
+    path_add_point(p, 50, 0, 100);
+    path_add_point(p, 25, 40, 100);
+}
+if (k == 4) path_add_point(p, 30, 40, 100);
+if (k == 5) {
+    path_set_kind(p, 0);
+    path_set_closed(p, false);
+    path_add_point(p, 0, 0, 100);
+    path_add_point(p, 3, 0, 100);
+}
+if (k == 6) {
+    path_set_kind(p, 1);
+    path_set_closed(p, true);
+    path_set_precision(p, 1);
+    path_add_point(p, 0, 0, 100);
+    path_add_point(p, 64, 32, 100);
+}
+return p;
+
+@script z9_text
+// A path's points, and its length and centre
+var s, i;
+s = string(path_get_number(argument0)) + " kind " + string(path_get_kind(argument0)) + " closed " + string(path_get_closed(argument0));
+s += " precision " + string(path_get_precision(argument0)) + " length " + hex(path_get_length(argument0)) + ":";
+for (i = 0; i < path_get_number(argument0); i += 1) {
+    s += " " + hex(path_get_point_x(argument0, i)) + "," + hex(path_get_point_y(argument0, i));
+    s += "," + string(path_get_point_speed(argument0, i));
+}
+return s;
+
+@script z9_go
+// A follower: path, speed, end action, absolute, scale, orientation, start position, kind of change on the way
+with (instance_create(300.5, 200.25, o_z9f)) {
+    way = argument7;
+    direction = 77;
+    path_start(global.z9[argument0], argument1, argument2, argument3);
+    log("path9 start " + string(number) + " " + pos() + " pos " + hex(path_position) + " scale " + string(path_scale) + " turned " + string(path_orientation) + " end " + string(path_endaction) + " speed " + string(path_speed) + " dir " + string(direction));
+    if (argument4 != 1) path_scale = argument4;
+    if (argument5 != 0) path_orientation = argument5;
+    if (argument6 >= 0) path_position = argument6;
+}
+
+@object o_z9f invisible
+@event create
+number = global.z9_count;
+global.z9_count += 1;
+way = 0;
+ends = 0;
+@event step
+var n;
+n = o_z9.n;
+if (way == 1) {
+    if (n == 10) path_speed = -3;
+    if (n == 20) path_position = 0.5;
+    if (n == 30) path_scale = 2;
+    if (n == 40) path_orientation = 90;
+}
+if (way == 2 && n == 5) hspeed = 2;
+if (way == 3 && n == 10) path_end();
+if (way == 4 && n == 10) { x += 5; y -= 3; }
+if (way == 5) path_speed += 0.25;
+@event path_end
+ends += 1;
+log("path9 end " + string(number) + " t" + string(o_z9.n) + " " + pos() + " pos " + hex(path_position) + " index " + string(path_index >= 0) + " speed " + string(path_speed));
+@event step_end
+log("path9 " + string(number) + " t" + string(o_z9.n) + " " + pos() + " pos " + hex(path_position) + " dir " + hex(direction) + " speed " + hex(speed) + " prev " + hex(path_positionprevious) + " " + string(path_index >= 0) + string(ends));
+
+@object o_z9
+@event create
+n = 0;
+@event step
+global.group = "path9";
+if (n == 1) {
+    var i, j, p, q, line, ts;
+    log_hold();
+    ts[0] = 0; ts[1] = 0.01; ts[2] = 0.1; ts[3] = 0.25; ts[4] = 1 / 3; ts[5] = 0.5; ts[6] = 0.77; ts[7] = 0.999; ts[8] = 1; ts[9] = 1.2; ts[10] = -0.1;
+    for (i = 0; i < 7; i += 1) {
+        p = z9_make(i);
+        global.z9[i] = p;
+        m("path " + string(i), z9_text(p));
+        for (j = 0; j < 11; j += 1) m("path " + string(i) + " at " + string(ts[j]), hex(path_get_x(p, ts[j])) + " " + hex(path_get_y(p, ts[j])) + " " + hex(path_get_speed(p, ts[j])));
+    }
+    p = z9_make(2);
+    path_rotate(p, 30);
+    m("rotated", z9_text(p));
+    path_rescale(p, 1.5, 0.7);
+    m("rescaled", z9_text(p));
+    path_shift(p, 10.5, -3);
+    m("shifted", z9_text(p));
+    path_mirror(p);
+    m("mirrored", z9_text(p));
+    path_flip(p);
+    m("flipped", z9_text(p));
+    path_reverse(p);
+    m("reversed", z9_text(p));
+    path_insert_point(p, 1, 5, 6, 70);
+    path_change_point(p, 0, 1, 2, 90);
+    path_delete_point(p, 3);
+    m("points changed", z9_text(p));
+    q = path_duplicate(p);
+    path_append(q, global.z9[0]);
+    m("duplicated and appended", z9_text(q));
+    path_assign(q, global.z9[1]);
+    m("assigned", z9_text(q));
+    path_clear_points(q);
+    m("cleared", z9_text(q));
+    path_delete(p);
+    m("exists after delete", string(path_exists(p)) + string(path_exists(q)));
+    global.z9_count = 0;
+    z9_go(0, 5, 0, true, 1, 0, -1, 0);
+    z9_go(0, 5, 1, true, 1, 0, -1, 0);
+    z9_go(0, 5, 2, true, 1, 0, -1, 0);
+    z9_go(0, 5, 3, true, 1, 0, -1, 0);
+    z9_go(0, 7.3, 2, false, 1.5, 30, -1, 0);
+    z9_go(0, -6, 1, true, 1, 0, 1, 0);
+    z9_go(0, -6, 3, false, 1, 0, -1, 0);
+    z9_go(0, -6, 0, true, 1, 0, -1, 0);
+    z9_go(1, 12, 1, true, 1, 0, -1, 0);
+    z9_go(1, 12.5, 1, false, 0.5, -45, 0.3, 0);
+    z9_go(2, 4, 3, false, 1, 0, -1, 0);
+    z9_go(2, 700, 1, true, 1, 0, -1, 0);
+    z9_go(3, 5, 1, true, 1, 0, -1, 0);
+    z9_go(4, 5, 0, true, 1, 0, -1, 0);
+    z9_go(5, 5, 1, true, 1, 0, -1, 0);
+    z9_go(5, 5, 3, true, 1, 0, -1, 0);
+    z9_go(6, 2, 1, true, 1, 0, -1, 0);
+    z9_go(0, 4, 1, true, 1, 0, -1, 1);
+    z9_go(1, 6, 1, true, 1, 0, -1, 2);
+    z9_go(2, 6, 1, true, 1, 0, -1, 3);
+    z9_go(2, 6, 1, false, 1, 0, -1, 4);
+    z9_go(1, 0, 3, true, 1, 0, -1, 5);
+}
+if (n == 62) {
+    log_flush();
+    room_goto_next();
+}
+@event step_end
+n += 1;
+
+// misc9: functions the games use that no other group has: drag-and-drop actions, 2D arrays, sounds' volume and pitch
+@object o_m9p
+@event user1
+log("misc9 parent's user event 1 " + object_get_name(object_index));
+
+@object o_m9 parent=o_m9p sprite=s_block
+@event create
+n = 0;
+@event user0
+log("misc9 user event 0 " + object_get_name(object_index) + " other " + object_get_name(other.object_index));
+@event step
+global.group = "misc9";
+if (n == 1) {
+    var a, i, j, p, line, s, k, l;
+    line = "";
+    a[0] = 10; a[1] = 350; a[2] = 0; a[3] = 180; a[4] = 90; a[5] = -270; a[6] = 720.5; a[7] = 179.99; a[8] = 180.01; a[9] = -30;
+    for (i = 0; i < 10; i += 1) {
+        line = "";
+        for (j = 0; j < 10; j += 1) line += hex(angle_difference(a[i], a[j])) + " ";
+        m("angle_difference " + string(a[i]), line);
+    }
+    m("point_in_rectangle", string(point_in_rectangle(0, 0, 0, 0, 10, 10)) + string(point_in_rectangle(10, 10, 0, 0, 10, 10)) + string(point_in_rectangle(10.01, 5, 0, 0, 10, 10)) + string(point_in_rectangle(5, 5, 10, 10, 0, 0)) + string(point_in_rectangle(-0.01, 5, 0, 0, 10, 10)));
+    // (The bytecode turns s[2, 3] into this)
+    s[2 * 32000 + 3] = 1;
+    s[1] = 1;
+    m("2D array", string(array_height_2d(s)) + " " + string(array_length_2d(s, 0)) + " " + string(array_length_2d(s, 1)) + " " + string(array_length_2d(s, 2)) + " " + string(array_length_1d(s)));
+    m("is_array", string(is_array(s)) + string(is_array(3)) + string(is_array("x")));
+    m("asset_get_index", string(asset_get_index("s_white")) + " " + string(asset_get_index("nothing_here")) + " " + string(asset_get_index("o_m9") == o_m9));
+    m("object_is_ancestor", string(object_is_ancestor(o_m9, o_m9p)) + string(object_is_ancestor(o_m9p, o_m9)) + string(object_is_ancestor(o_m9, o_m9)));
+    event_perform_object(o_m9, 7, 10);
+    event_perform(7, 11);
+    with (o_z9_other) event_perform_object(o_m9, 7, 10);
+    p[0] = "111101111"; p[1] = "100000001"; p[2] = "010000000"; p[3] = "000010000"; p[4] = "000000000"; p[5] = "101000101";
+    for (j = 0; j < 6; j += 1) {
+        line = "";
+        for (i = 1; i <= 12; i += 1) {
+            random_set_seed(i);
+            direction = 33;
+            speed = 1;
+            action_move(p[j], 3);
+            line += string(direction) + ":" + string(speed) + ":" + string(irandom(1000)) + " ";
+        }
+        m("action_move " + p[j], line);
+    }
+    speed = 0;
+    x = 100;
+    y = 100;
+    action_set_relative(1);
+    speed = 2;
+    direction = 0;
+    action_move("010000000", 3);
+    m("relative action_move", string(direction) + " " + string(speed));
+    action_set_motion(90, 1.5);
+    m("relative action_set_motion", hex(hspeed) + " " + hex(vspeed));
+    action_set_hspeed(1);
+    action_set_vspeed(-1);
+    m("relative action_set_hspeed, vspeed", hex(hspeed) + " " + hex(vspeed));
+    action_move_to(5, -7);
+    m("relative action_move_to", pos());
+    action_move_point(30, 40, 3);
+    m("relative action_move_point", hex(hspeed) + " " + hex(vspeed));
+    alarm[3] = 5;
+    action_set_alarm(4, 3);
+    m("relative action_set_alarm", alarm[3]);
+    alarm[4] = -1;
+    action_set_alarm(4, 4);
+    m("relative action_set_alarm on -1", alarm[4]);
+    alarm[4] = -1;
+    alarm[3] = -1;
+    action_set_gravity(270, 0.5);
+    m("relative action_set_gravity", string(gravity_direction) + " " + string(gravity));
+    action_set_friction(0.25);
+    m("relative action_set_friction", friction);
+    action_set_relative(0);
+    action_set_motion(45, 2);
+    m("action_set_motion", hex(hspeed) + " " + hex(vspeed));
+    action_reverse_xdir();
+    action_reverse_ydir();
+    m("action_reverse_xdir, ydir", hex(hspeed) + " " + hex(vspeed) + " " + hex(direction));
+    action_move_point(30, 40, 3);
+    m("action_move_point", hex(hspeed) + " " + hex(vspeed));
+    action_sprite_set(s_anim, 2, 0.5);
+    m("action_sprite_set", string(sprite_index) + " " + string(image_index) + " " + string(image_speed));
+    action_sprite_set(s_block, 0, 1);
+    speed = 0;
+    gravity = 0;
+    friction = 0;
+    k = ds_map_create();
+    ds_map_add(k, "a", 1.5);
+    ds_map_add(k, "b", "text");
+    ds_map_secure_save(k, "secure9.dat");
+    l = ds_map_secure_load("secure9.dat");
+    m("secure map", string(l >= 0) + " " + string(ds_map_size(l)) + " " + string(ds_map_find_value(l, "a")) + " " + string(ds_map_find_value(l, "b")));
+    i = audio_play_sound(snd_silence, 0, true);
+    m("gain at first", string(audio_sound_get_gain(i)) + " " + string(audio_sound_get_gain(snd_silence)));
+    audio_sound_gain(i, 0.5, 0);
+    m("gain of the instance", string(audio_sound_get_gain(i)) + " " + string(audio_sound_get_gain(snd_silence)));
+    audio_sound_gain(snd_silence, 0.25, 0);
+    m("gain of the sound", string(audio_sound_get_gain(i)) + " " + string(audio_sound_get_gain(snd_silence)));
+    audio_sound_pitch(i, 1.5);
+    m("pitch of the instance", string(audio_sound_get_pitch(i)) + " " + string(audio_sound_get_pitch(snd_silence)));
+    audio_sound_pitch(snd_silence, 2);
+    m("pitch of the sound", string(audio_sound_get_pitch(i)) + " " + string(audio_sound_get_pitch(snd_silence)));
+    audio_pause_sound(i);
+    m("paused", string(audio_is_paused(i)) + string(audio_is_playing(i)) + string(audio_is_playing(snd_silence)));
+    audio_resume_sound(i);
+    m("resumed", string(audio_is_paused(i)) + string(audio_is_playing(i)));
+    j = audio_play_sound(snd_silence, 0, false);
+    m("second one's gain, pitch", string(audio_sound_get_gain(j)) + " " + string(audio_sound_get_pitch(j)));
+    m("second one's number is the next", j - i);
+    audio_stop_sound(snd_silence);
+    m("stopped", string(audio_is_playing(i)) + string(audio_is_playing(j)) + string(audio_is_playing(snd_silence)));
+    audio_sound_gain(snd_silence, 1, 0);
+    audio_sound_pitch(snd_silence, 1);
+    m("sound type, length", string(audio_get_type(snd_silence)) + " " + string(audio_sound_length(snd_silence)));
+    k = ds_map_create();
+    ds_map_set(k, "a", 1);
+    ds_map_set(k, "a", 2);
+    ds_map_set(k, "b", 3);
+    l = ds_map_create();
+    ds_map_add(l, "c", 4);
+    ds_map_copy(l, k);
+    m("ds_map_set, ds_map_copy", string(ds_map_size(l)) + " " + string(ds_map_find_value(l, "a")) + " " + string(ds_map_find_value(l, "b")) + " " + string(ds_map_exists(l, "c")));
+    i = file_bin_open("binary9.dat", 1);
+    file_bin_write_byte(i, 65);
+    file_bin_write_byte(i, 300);
+    file_bin_write_byte(i, 7.6);
+    file_bin_seek(i, 1);
+    file_bin_write_byte(i, 66);
+    file_bin_close(i);
+    i = file_bin_open("binary9.dat", 0);
+    m("file_bin", string(file_bin_size(i)) + " " + string(file_bin_read_byte(i)) + " " + string(file_bin_read_byte(i)) + " " + string(file_bin_position(i)) + " " + string(file_bin_read_byte(i)));
+    file_bin_close(i);
+    i = part_type_create();
+    j = part_system_create();
+    m("part_type_exists, part_system_exists", string(part_type_exists(i)) + string(part_system_exists(j)));
+    part_type_destroy(i);
+    part_system_destroy(j);
+    m("after destroying", string(part_type_exists(i)) + string(part_system_exists(j)));
+    action_set_health(40);
+    action_set_relative(1);
+    action_set_health(-15.5);
+    m("health", health);
+    x = 50;
+    y = 60;
+    action_create_object(o_z9_other, 7, -8);
+    m("relative action_create_object", string(o_z9_other.x) + " " + string(o_z9_other.y) + " " + string(instance_number(o_z9_other)));
+    action_set_relative(0);
+    action_create_object(o_z9_other, 7, -8);
+    m("action_create_object", instance_number(o_z9_other));
+    i = instance_number(o_m9p);
+    with (o_z9_other) action_kill_object();
+    m("action_kill_object", string(i) + " " + string(instance_number(o_z9_other)));
+    action_path(global.z9[0], 5, 2, 1);
+    m("action_path", pos() + " " + string(path_speed) + " " + string(path_endaction) + " " + string(path_index == global.z9[0]));
+    path_end();
+    m("path_end()", string(path_index) + " " + string(speed));
+    m("types of things not there", string(audio_exists(12345)) + string(sprite_exists(-1)) + string(background_exists(-1)) + string(room_exists(9999)) + string(surface_exists(-1)));
+}
+if (n == 2) {
+    var t;
+    t = tile_add(global.a9_back, 0, 0, 16, 16, 20, 30, 777);
+    m("tile_layer_find", string(tile_layer_find(777, 25, 35) == t) + string(tile_layer_find(777, 36, 35)) + string(tile_layer_find(777, 20, 30) == t) + string(tile_layer_find(777, 35.9, 45.9) == t) + string(tile_layer_find(1, 25, 35)));
+    tile_delete(t);
+    m("tile_exists after tile_delete", tile_exists(t));
+    room_goto_next();
+}
+@event step_end
+n += 1;
+
+@object o_z9_other
+
+// mask9: another sprite's mask (mask_index) with scales, angles and positions between pixels: edges and what it touches
+@object o_mk9_target sprite=s_spike
+
+@object o_mk9 sprite=s_big
+@event create
+n = 0;
+@event step
+global.group = "mask9";
+if (n == 1) {
+    var i, j, k, a, b, sp, mk, xs, ys, an, line, t;
+    t = instance_create(100, 100, o_mk9_target);
+    t.image_xscale = 2;
+    t.image_angle = 10;
+    sp[0] = s_big; sp[1] = s_player; sp[2] = s_mid;
+    mk[0] = -1; mk[1] = s_player; mk[2] = s_mid; mk[3] = s_spike; mk[4] = s_frames;
+    xs[0] = 1; ys[0] = 1; an[0] = 0;
+    xs[1] = -1; ys[1] = 1; an[1] = 0;
+    xs[2] = 1.5; ys[2] = -2; an[2] = 0;
+    xs[3] = 1; ys[3] = 1; an[3] = 30;
+    xs[4] = -0.5; ys[4] = 1; an[4] = 90;
+    xs[5] = 1; ys[5] = 1; an[5] = 180;
+    for (i = 0; i < 3; i += 1) for (j = 0; j < 5; j += 1) for (k = 0; k < 6; k += 1) {
+        sprite_index = sp[i];
+        mask_index = mk[j];
+        image_xscale = xs[k];
+        image_yscale = ys[k];
+        image_angle = an[k];
+        x = 100.25;
+        y = 100.5;
+        line = bbox() + " " + string(sprite_width) + " " + string(sprite_height) + " ";
+        for (b = -16; b <= 16; b += 8) {
+            for (a = -24; a <= 40; a += 4) line += string(place_meeting(100.25 + a, 104.5 + b, o_mk9_target));
+            line += " ";
+        }
+        m("sprite " + string(i) + " mask " + string(j) + " way " + string(k), line);
+    }
+    m("sizes", string(sprite_get_width(s_mid)) + " " + string(sprite_get_height(s_mid)) + " " + string(sprite_get_xoffset(s_mid)) + " " + string(sprite_get_yoffset(s_mid)) + " " + string(sprite_get_number(s_frames)));
+    m("sprite's edges", string(sprite_get_bbox_left(s_player)) + " " + string(sprite_get_bbox_right(s_player)) + " " + string(sprite_get_bbox_top(s_player)) + " " + string(sprite_get_bbox_bottom(s_player)) + " " + string(sprite_get_bbox_right(s_frames)));
+    m("room", string(room_first) + " " + string(room_last > room) + " " + string(room_width) + " " + string(room_height));
+}
+if (n == 2) room_goto_next();
+@event step_end
+n += 1;
+
+// bounce9: balls that bounce off the walls of a box and the blocks in it, as Crimson Needle 3's do
+@object o_wall9 sprite=s_block solid
+
+@object o_ball9 sprite=s_anim
+@event create
+number = global.b9_count;
+global.b9_count += 1;
+way = 0;
+@event step
+action_bounce(way & 1, way div 2);
+@event step_end
+if (o_bn9.n > 0) log("bounce9 " + string(number) + " t" + string(o_bn9.n) + " " + pos() + " " + hex(hspeed) + " " + hex(vspeed));
+
+@object o_bn9
+@event create
+var i, b, d, s;
+log_hold();
+global.b9_count = 0;
+for (i = 0; i < 14; i += 1) {
+    instance_create(64 + i * 16, 64, o_wall9);
+    instance_create(64 + i * 16, 208, o_wall9);
+}
+for (i = 1; i < 9; i += 1) {
+    instance_create(64, 64 + i * 16, o_wall9);
+    instance_create(272, 64 + i * 16, o_wall9);
+}
+instance_create(150, 120, o_wall9);
+instance_create(166, 136, o_wall9);
+instance_create(210.5, 150.5, o_wall9);
+d[0] = 10; d[1] = 37; d[2] = 45; d[3] = 90; d[4] = 123.4; d[5] = 180; d[6] = 200; d[7] = 270; d[8] = 300; d[9] = 315;
+s[0] = 2; s[1] = 3.5; s[2] = 5; s[3] = 8; s[4] = 12.7;
+for (i = 0; i < 20; i += 1) {
+    b = instance_create(100 + (i mod 4) * 9.5, 100 + (i div 4) * 7.25, o_ball9);
+    if (i >= 10 && i < 14) b.sprite_index = s_mid;
+    if (i >= 14 && i < 17) b.sprite_index = s_player;
+    if (i mod 7 == 6) b.gravity = 0.3;
+    b.direction = d[i mod 10];
+    b.speed = s[(i * 3) mod 5];
+    if (i >= 17) b.way = i - 16;
+}
+n = 0;
+@event step
+if (n == 50) {
+    log_flush();
+    room_goto_next();
+}
+@event step_end
+n += 1;
+
+// view9: views that follow an instance, backgrounds that move, drawing on after a surface in a view, and the window
+@object o_v9_target sprite=s_big
+@event create
+n = 0;
+@event step
+if (n < 25) { x += 7.3; y += 3.1; }
+if (n == 25) x += 150;
+if (n > 25 && n < 45) x -= 11.7;
+if (n == 45) y = 5;
+if (n == 50) { x = 990; y = 790; }
+if (n == 60) x = 500.5;
+n += 1;
+
+@script v9_log
+if (o_v9.n < 75) log("view9 " + argument0 + " t" + string(o_v9.n) + " view " + string(view_xview[0]) + " " + string(view_yview[0]) + " back " + string(background_x[0]) + " " + string(background_y[0]) + " " + string(background_x[1]));
+
+@object o_v9 depth=10
+@event create
+n = 0;
+global.group = "view9";
+view_object[0] = o_v9_target;
+view_hborder[0] = 60;
+view_vborder[0] = 40;
+view_hspeed[0] = -1;
+view_vspeed[0] = -1;
+background_index[0] = global.d8_back;
+background_visible[0] = true;
+background_hspeed[0] = 1.5;
+background_vspeed[0] = -0.75;
+background_index[1] = global.d8_back;
+background_visible[1] = false;
+background_hspeed[1] = 2;
+@event step_begin
+v9_log("step_begin");
+@event step
+v9_log("step");
+if (n == 30) { view_hspeed[0] = 5; view_vspeed[0] = 2; }
+if (n == 55) { view_hspeed[0] = 0; view_vspeed[0] = -1; view_hborder[0] = 200; }
+if (n == 65) { view_hspeed[0] = -1; view_vborder[0] = 0; }
+if (n == 70) view_object[0] = noone;
+if (n == 75) {
+    view_wview[0] = 160;
+    view_hview[0] = 120;
+    view_xview[0] = 30.5;
+    view_yview[0] = 20;
+    global.v9_surf = surface_create(40, 30);
+}
+if (n == 77) surface_save(application_surface, "draw8_9view.png");
+if (n == 78) {
+    view_wview[0] = 320;
+    view_hview[0] = 240;
+    display_set_gui_size(160, 120);
+}
+if (n == 82) {
+    surface_free(global.v9_surf);
+    display_set_gui_size(-1, -1);
+    room_goto_next();
+}
+@event step_end
+v9_log("step_end");
+n += 1;
+@event draw
+v9_log("draw");
+if (n >= 76 && n <= 82) {
+    draw_sprite(s_big, 0, 40, 30);
+    surface_set_target(global.v9_surf);
+    draw_clear_alpha(c_blue, 1);
+    draw_sprite(s_big, 0, 4, 3);
+    surface_reset_target();
+    draw_sprite(s_big, 0, 60, 50);
+    draw_surface(global.v9_surf, 80, 60);
+    draw_rectangle(100, 100, 120.5, 110.5, false);
+}
+@event draw_gui
+if (n >= 76 && n <= 82) {
+    if (n == 78 || n == 80) m("gui size", string(display_get_gui_width()) + " " + string(display_get_gui_height()));
+    draw_sprite(s_big, 0, 100, 10);
+    draw_sprite_ext(s_big, 0, 130.5, 60.5, 2, 1, 20, c_white, 1);
+    draw_rectangle(5, 80, 25, 90, false);
+    draw_line(5, 100, 45, 110);
+}
+@event draw_gui_end
+if (n == 77) screen_save("draw8_9window1.png");
+if (n == 80) screen_save("draw8_9window2.png");
+
 // ---------------------------------------------------------------- rooms
 
 @room r_init
@@ -3604,6 +5569,58 @@ name = "ns_m1";
 @room r_round7
 @inst o_misc7 0 0
 @inst o_draw7_ctl 0 0
+
+@room r_depth8
+@inst o_d8 0 0
+depth = 10;
+@inst o_d8 0 0
+depth = -10;
+@inst o_d8 0 0
+@inst o_d8h 0 0
+depth = -10;
+@inst o_d8h 0 0
+depth = 5;
+@inst o_d8h 0 0
+@inst o_d8l 0 0
+depth = 1000;
+@inst o_d8l 0 0
+@inst o_d8 0 0
+depth = 5;
+@inst o_d8h 0 0
+depth = 0;
+@inst o_d8_ctl 0 0
+
+@room r_draw8
+@inst o_d8_draw 0 0
+
+@room r_view8
+@inst o_d8_view 0 0
+
+@room r_alpha9
+@inst o_a9 0 0
+
+@room r_blend9
+@inst o_b9 0 0
+
+@room r_part9
+@inst o_q9 0 0
+
+@room r_path9
+@inst o_z9 0 0
+
+@room r_misc9
+@inst o_z9_other 0 0
+@inst o_m9 0 0
+
+@room r_mask9
+@inst o_mk9 0 0
+
+@room r_bounce9
+@inst o_bn9 0 0
+
+@room r_view9 width=1000 height=800 view_width=320 view_height=240
+@inst o_v9_target 100 100
+@inst o_v9 0 0
 
 @room r_ktime
 @inst o_ktime_ctl 0 0

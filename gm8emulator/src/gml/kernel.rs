@@ -14,7 +14,7 @@ use crate::{
         datetime::{self, DateTime},
         ds, file,
         mappings::{self, constants as gml_consts},
-        network, Context, Value,
+        network, resource_files, Context, Value,
     },
     handleman::HandleManager,
     input::MouseButton,
@@ -39,6 +39,26 @@ fn not_implemented(name: &'static str) -> gml::Result<Value> {
         eprintln!("WARNING: {} isn't implemented, so calls to it do nothing", name);
     }
     Ok(Default::default())
+}
+
+/// gm8player: what the ds_grid functions do to a cell
+fn add_to_cell(cell: &mut Value, value: &Value) {
+    if cell.add_assign(value.clone()).is_err() {
+        *cell = value.clone();
+    }
+}
+
+/// gm8player: only numbers can be multiplied
+fn multiply_cell(cell: &mut Value, value: &Value) {
+    if let (Some(a), Some(b)) = (cell.as_real(), value.as_real()) {
+        *cell = (a * b).into();
+    }
+}
+
+/// gm8player: the mean of the cells that hold numbers
+fn mean<'a>(cells: impl Iterator<Item = &'a Value>) -> Value {
+    let (sum, count) = cells.filter_map(Value::as_real).fold((Real::from(0), 0), |(sum, n), value| (sum + value, n + 1));
+    if count > 0 { (sum / count.into()).into() } else { Default::default() }
 }
 
 // string reads the argument as UTF-8. Functions that take file names read them as bytes and decode them with
@@ -113,7 +133,7 @@ impl Game {
     pub fn display_get_width(&self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         #[cfg(target_os = "windows")]
-        if self.play_type == PlayType::Normal {
+        if self.play_type == PlayType::Normal && !crate::report::from_elsewhere() {
             return platform::display_width().map(Value::from).ok_or_else(|| {
                 gml::Error::FunctionError("display_get_width".into(), "getting display width failed".into())
             });
@@ -124,7 +144,7 @@ impl Game {
     pub fn display_get_height(&self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         #[cfg(target_os = "windows")]
-        if self.play_type == PlayType::Normal {
+        if self.play_type == PlayType::Normal && !crate::report::from_elsewhere() {
             return platform::display_height().map(Value::from).ok_or_else(|| {
                 gml::Error::FunctionError("display_get_height".into(), "getting display height failed".into())
             });
@@ -135,7 +155,7 @@ impl Game {
     pub fn display_get_colordepth(&self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         #[cfg(target_os = "windows")]
-        if self.play_type == PlayType::Normal {
+        if self.play_type == PlayType::Normal && !crate::report::from_elsewhere() {
             return platform::display_colour_depth().map(Value::from).ok_or_else(|| {
                 gml::Error::FunctionError("display_get_colordepth".into(), "getting display colour depth failed".into())
             });
@@ -146,7 +166,7 @@ impl Game {
     pub fn display_get_frequency(&self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         #[cfg(target_os = "windows")]
-        if self.play_type == PlayType::Normal {
+        if self.play_type == PlayType::Normal && !crate::report::from_elsewhere() {
             return platform::display_frequency().map(Value::from).ok_or_else(|| {
                 gml::Error::FunctionError("display_get_frequency".into(), "getting display frequency failed".into())
             });
@@ -154,48 +174,54 @@ impl Game {
         Ok(60.into())
     }
 
-    pub fn display_set_size(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("display_set_size")
+    // gm8player: the screen can't be changed, but games go on as if it had been
+    pub fn display_set_size(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any])?;
+        Ok(gml::TRUE.into())
     }
 
-    pub fn display_set_colordepth(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("display_set_colordepth")
+    pub fn display_set_colordepth(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(gml::TRUE.into())
     }
 
-    pub fn display_set_frequency(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("display_set_frequency")
+    pub fn display_set_frequency(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(gml::TRUE.into())
     }
 
-    pub fn display_set_all(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("display_set_all")
+    pub fn display_set_all(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any, any])?;
+        Ok(gml::TRUE.into())
     }
 
-    pub fn display_test_all(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("display_test_all")
+    pub fn display_test_all(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any, any])?;
+        Ok(gml::TRUE.into())
     }
 
+    // gm8player: starts Direct3D anew. The antialiasing it takes doesn't do anything here, and surfaces stay.
     pub fn display_reset(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        not_implemented("display_reset")
+        self.renderer.direct3d().reset_states();
+        Ok(Default::default())
     }
 
-    pub fn display_mouse_get_x(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("display_mouse_get_x")
+    // gm8player: the window is where the game last put it (window_offset_spoof)
+    pub fn display_mouse_get_x(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(self.window_offset_spoof.0.wrapping_add(self.input.mouse_x()).into())
     }
 
-    pub fn display_mouse_get_y(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("display_mouse_get_y")
+    pub fn display_mouse_get_y(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(self.window_offset_spoof.1.wrapping_add(self.input.mouse_y()).into())
     }
 
-    pub fn display_mouse_set(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("display_mouse_set")
+    pub fn display_mouse_set(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (x, y) = expect_args!(args, [int, int])?;
+        let (left, top) = self.window_offset_spoof;
+        self.input.mouse_move_to((x.wrapping_sub(left), y.wrapping_sub(top)));
+        Ok(Default::default())
     }
 
     pub fn window_set_visible(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -256,14 +282,14 @@ impl Game {
         Ok(self.window_icons.into())
     }
 
-    pub fn window_set_stayontop(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("window_set_stayontop")
+    pub fn window_set_stayontop(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn window_get_stayontop(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("window_get_stayontop")
+    pub fn window_get_stayontop(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(gml::FALSE.into())
     }
 
     pub fn window_set_sizeable(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -366,9 +392,10 @@ impl Game {
         Ok(Default::default())
     }
 
-    pub fn window_set_rectangle(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("window_set_rectangle")
+    pub fn window_set_rectangle(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (x, y, width, height) = expect_args!(args, [int, int, int, int])?;
+        self.window_set_position(&[x.into(), y.into()])?;
+        self.window_set_size(&[width.into(), height.into()])
     }
 
     pub fn window_center(&mut self, _args: &[Value]) -> gml::Result<Value> {
@@ -376,9 +403,10 @@ impl Game {
         Ok(Default::default())
     }
 
-    pub fn window_default(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("window_default")
+    pub fn window_default(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        self.fit_window(true);
+        Ok(Default::default())
     }
 
     pub fn window_get_x(&self, args: &[Value]) -> gml::Result<Value> {
@@ -401,12 +429,18 @@ impl Game {
         Ok(self.window_inner_size.1.into())
     }
 
-    pub fn window_set_region_size(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        // unscaled_width and unscaled_height will need to be separated into framebuffer size
-        // and window region size for this to work
-        // probably keep the framebuffer size on the renderer and make a getter?
-        not_implemented("window_set_region_size")
+    // gm8player: how big the picture is on the window. What it's drawn with keeps its size (Game::back_buffer_size).
+    pub fn window_set_region_size(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (width, height, adapt_window) = expect_args!(args, [int, int, bool])?;
+        if width > 0 {
+            self.unscaled_width = width as u32;
+        }
+        if height > 0 {
+            self.unscaled_height = height as u32;
+        }
+        self.region_changed();
+        self.fit_window(adapt_window);
+        Ok(Default::default())
     }
 
     pub fn window_get_region_width(&self, args: &[Value]) -> gml::Result<Value> {
@@ -427,18 +461,8 @@ impl Game {
             n => Scaling::Fixed(n.into_inner()),
         };
         self.scaling = scaling;
-        if let Scaling::Fixed(n) = scaling {
-            let (region_w, region_h) =
-                ((self.unscaled_width as f64 * n) as u32, (self.unscaled_height as f64 * n) as u32);
-            let (width, height) = if shrink_window {
-                let (window_w, window_h) = self.window_inner_size;
-                (region_w.max(window_w), region_h.max(window_h))
-            } else {
-                (region_w, region_h)
-            };
-            self.window_inner_size = (width, height);
-            self.window.set_size((width as _, height as _));
-        }
+        // gm8player: this had the two cases the wrong way around
+        self.fit_window(shrink_window);
         Ok(Default::default())
     }
 
@@ -462,39 +486,56 @@ impl Game {
         Ok(self.input.mouse_y().into())
     }
 
-    pub fn window_mouse_set(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("window_mouse_set")
+    pub fn window_mouse_set(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (x, y) = expect_args!(args, [int, int])?;
+        self.input.mouse_move_to((x, y));
+        Ok(Default::default())
     }
 
-    pub fn window_view_mouse_get_x(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("window_view_mouse_get_x")
+    pub fn window_view_mouse_get_x(&self, args: &[Value]) -> gml::Result<Value> {
+        let view = expect_args!(args, [int])?;
+        Ok(self.mouse_in_view(view).0.into())
     }
 
-    pub fn window_view_mouse_get_y(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("window_view_mouse_get_y")
+    pub fn window_view_mouse_get_y(&self, args: &[Value]) -> gml::Result<Value> {
+        let view = expect_args!(args, [int])?;
+        Ok(self.mouse_in_view(view).1.into())
     }
 
-    pub fn window_view_mouse_set(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("window_view_mouse_set")
+    /// The mouse in the room, as one of the views shows it
+    fn mouse_in_view(&self, view: i32) -> (i32, i32) {
+        let (x, y) = (self.input.mouse_x(), self.input.mouse_y());
+        match usize::try_from(view).ok().and_then(|i| self.room.views.get(i)) {
+            Some(view) if self.room.views_enabled => view.transform_point(x, y),
+            _ => (x, y),
+        }
     }
 
-    pub fn window_views_mouse_get_x(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("window_views_mouse_get_x")
+    pub fn window_view_mouse_set(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (view, x, y) = expect_args!(args, [int, int, int])?;
+        let position = match usize::try_from(view).ok().and_then(|i| self.room.views.get(i)) {
+            Some(view) if self.room.views_enabled => view.point_on_screen(x, y),
+            _ => (x, y),
+        };
+        self.input.mouse_move_to(position);
+        Ok(Default::default())
     }
 
-    pub fn window_views_mouse_get_y(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("window_views_mouse_get_y")
+    pub fn window_views_mouse_get_x(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(self.get_mouse_in_room().0.into())
     }
 
-    pub fn window_views_mouse_set(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("window_views_mouse_set")
+    pub fn window_views_mouse_get_y(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(self.get_mouse_in_room().1.into())
+    }
+
+    pub fn window_views_mouse_set(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (x, y) = expect_args!(args, [int, int])?;
+        let view = self.room.views.iter().find(|view| view.visible).filter(|_| self.room.views_enabled);
+        self.input.mouse_move_to(view.map_or((x, y), |view| view.point_on_screen(x, y)));
+        Ok(Default::default())
     }
 
     pub fn set_synchronization(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -512,7 +553,7 @@ impl Game {
     pub fn screen_redraw(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         self.draw()?;
-        let (width, height) = self.window_inner_size;
+        let (width, height) = self.window_size();
         if self.play_type != PlayType::Record {
             self.renderer.present(width, height, self.scaling);
         }
@@ -521,7 +562,7 @@ impl Game {
 
     pub fn screen_refresh(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
-        let (width, height) = self.window_inner_size;
+        let (width, height) = self.window_size();
         if self.play_type != PlayType::Record {
             self.renderer.present(width, height, self.scaling);
         }
@@ -534,14 +575,24 @@ impl Game {
         Ok(Default::default())
     }
 
+    /// gm8player: the window's pixels as screen_save writes them. In GameMaker: Studio they're all opaque.
+    fn screenshot(&self, width: u32, height: u32, rgba: Box<[u8]>) -> RgbaImage {
+        let mut image = RgbaImage::from_vec(width, height, rgba.into()).unwrap();
+        if self.gms.is_some() {
+            image.pixels_mut().for_each(|pixel| pixel[3] = 255);
+        } else {
+            asset::sprite::process_image(&mut image, false, false, true);
+        }
+        image
+    }
+
     pub fn screen_save(&mut self, args: &[Value]) -> gml::Result<Value> {
         let fname = expect_args!(args, [bytes])?;
         let fname = self.decode_str(fname.as_ref());
         self.renderer.flush_queue();
-        let (width, height) = (self.unscaled_width, self.unscaled_height);
+        let (width, height) = self.back_buffer_size();
         let rgba = self.renderer.get_pixels(0, 0, width as _, height as _);
-        let mut image = RgbaImage::from_vec(width, height, rgba.into()).unwrap();
-        asset::sprite::process_image(&mut image, false, false, true);
+        let image = self.screenshot(width, height, rgba);
         match file::save_image(file::to_path(&fname).as_ref(), image) {
             Ok(()) => Ok(Default::default()),
             Err(e) => Err(gml::Error::FunctionError("screen_save".into(), e.to_string())),
@@ -553,12 +604,12 @@ impl Game {
         let fname = self.decode_str(fname.as_ref());
         let x = x.max(0);
         let y = y.max(0);
-        let w = w.min(self.unscaled_width as i32 - x);
-        let h = h.min(self.unscaled_height as i32 - y);
+        let (width, height) = self.back_buffer_size();
+        let w = w.min(width as i32 - x);
+        let h = h.min(height as i32 - y);
         self.renderer.flush_queue();
         let rgba = self.renderer.get_pixels(x, y, w, h);
-        let mut image = RgbaImage::from_vec(w as _, h as _, rgba.into()).unwrap();
-        asset::sprite::process_image(&mut image, false, false, true);
+        let image = self.screenshot(w as _, h as _, rgba);
         match file::save_image(file::to_path(&fname).as_ref(), image) {
             Ok(()) => Ok(Default::default()),
             Err(e) => Err(gml::Error::FunctionError("screen_save_part".into(), e.to_string())),
@@ -923,7 +974,15 @@ impl Game {
         let (x1, y1, x2, y2, amount, backcol, mincol, maxcol, direction, showback, showborder) =
             expect_args!(args, [real, real, real, real, real, int, int, int, int, bool, bool])?;
         let health_ratio = f64::from(amount / Real::from(100.0));
-        let lerp = |min, max| (health_ratio * f64::from(max) + (1.0 - health_ratio) * f64::from(min)) as u8 as i32;
+        let gms = self.gms.is_some();
+        let lerp = |min: i32, max: i32| {
+            if gms {
+                // gm8player: GameMaker: Studio goes from the full bar's colour, so it's rounded the other way
+                max + ((1.0 - health_ratio) * f64::from(min - max)) as i32
+            } else {
+                (health_ratio * f64::from(max) + (1.0 - health_ratio) * f64::from(min)) as u8 as i32
+            }
+        };
         let bar_colour = lerp(mincol & 0xff, maxcol & 0xff)
             | (lerp((mincol >> 8) & 0xff, (maxcol >> 8) & 0xff) << 8)
             | (lerp((mincol >> 16) & 0xff, (maxcol >> 16) & 0xff) << 16);
@@ -931,7 +990,7 @@ impl Game {
         if showback {
             self.renderer.draw_rectangle(x1, y1, x2, y2, backcol, self.draw_alpha.into());
             if showborder {
-                self.renderer.draw_rectangle_outline(x1, y1, x2, y2, 0, self.draw_alpha.into());
+                self.draw_healthbar_border(x1, y1, x2, y2);
             }
         }
         let (x1, y1, x2, y2) = match direction {
@@ -942,9 +1001,19 @@ impl Game {
         };
         self.renderer.draw_rectangle(x1, y1, x2, y2, bar_colour, self.draw_alpha.into());
         if showborder {
-            self.renderer.draw_rectangle_outline(x1, y1, x2, y2, 0, self.draw_alpha.into());
+            self.draw_healthbar_border(x1, y1, x2, y2);
         }
         Ok(Default::default())
+    }
+
+    /// gm8player: GameMaker: Studio draws these borders like draw_rectangle_colour, just outside of the bar
+    fn draw_healthbar_border(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) {
+        let alpha = self.draw_alpha.into();
+        if self.gms.is_some() {
+            self.renderer.draw_rectangle_gradient(x1, y1, x2, y2, 0, 0, 0, 0, alpha, true);
+        } else {
+            self.renderer.draw_rectangle_outline(x1, y1, x2, y2, 0, alpha);
+        }
     }
 
     pub fn draw_path(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -1288,7 +1357,19 @@ impl Game {
 
     pub fn draw_text(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (x, y, text) = expect_args!(args, [real, real, any])?;
-        self.draw_string(x, y, text.repr(), None, None, 1.into(), 1.into(), 0.into(), None, self.draw_alpha.into());
+        self.draw_string(
+            x,
+            y,
+            text.repr(),
+            None,
+            None,
+            1.into(),
+            1.into(),
+            0.into(),
+            None,
+            self.draw_alpha.into(),
+            false,
+        );
         Ok(Default::default())
     }
 
@@ -1308,13 +1389,14 @@ impl Game {
             0.into(),
             None,
             self.draw_alpha.into(),
+            false,
         );
         Ok(Default::default())
     }
 
     pub fn draw_text_transformed(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (x, y, text, xscale, yscale, angle) = expect_args!(args, [real, real, any, real, real, real])?;
-        self.draw_string(x, y, text.repr(), None, None, xscale, yscale, angle, None, self.draw_alpha.into());
+        self.draw_string(x, y, text.repr(), None, None, xscale, yscale, angle, None, self.draw_alpha.into(), true);
         Ok(Default::default())
     }
 
@@ -1335,6 +1417,7 @@ impl Game {
             angle,
             None,
             self.draw_alpha.into(),
+            true,
         );
         Ok(Default::default())
     }
@@ -1353,6 +1436,7 @@ impl Game {
             0.into(),
             Some((col1, col2, col3, col4)),
             alpha,
+            false,
         );
         Ok(Default::default())
     }
@@ -1360,7 +1444,8 @@ impl Game {
     pub fn draw_text_transformed_color(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (x, y, text, xscale, yscale, angle, col1, col2, col3, col4, alpha) =
             expect_args!(args, [real, real, any, real, real, real, int, int, int, int, real])?;
-        self.draw_string(x, y, text.repr(), None, None, xscale, yscale, angle, Some((col1, col2, col3, col4)), alpha);
+        let colours = Some((col1, col2, col3, col4));
+        self.draw_string(x, y, text.repr(), None, None, xscale, yscale, angle, colours, alpha, true);
         Ok(Default::default())
     }
 
@@ -1381,6 +1466,7 @@ impl Game {
             0.into(),
             Some((col1, col2, col3, col4)),
             alpha,
+            false,
         );
         Ok(Default::default())
     }
@@ -1402,6 +1488,7 @@ impl Game {
             angle,
             Some((col1, col2, col3, col4)),
             alpha,
+            true,
         );
         Ok(Default::default())
     }
@@ -1410,6 +1497,12 @@ impl Game {
         expect_args!(args, [])?;
         self.draw_instance_default(context.this)?;
         Ok(Default::default())
+    }
+
+    /// gm8player: how opaque the drawing functions without an alpha argument draw pictures: fully in GameMaker 8, as
+    /// draw_set_alpha says in GameMaker: Studio
+    fn picture_alpha(&self) -> Real {
+        if self.gms.is_some() { self.draw_alpha } else { Real::from(1.0) }
     }
 
     pub fn draw_sprite(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -1421,7 +1514,8 @@ impl Game {
                 image_index
             };
             if let Some(atlas_ref) = sprite.get_atlas_ref(image_index) {
-                self.renderer.draw_sprite(atlas_ref, x.into(), y.into(), 1.0, 1.0, 0.0, 0xffffff, 1.0);
+                let alpha = self.picture_alpha().into();
+                self.renderer.draw_sprite(atlas_ref, x.into(), y.into(), 1.0, 1.0, 0.0, 0xffffff, alpha);
             }
             Ok(Default::default())
         } else {
@@ -1501,16 +1595,13 @@ impl Game {
     pub fn draw_sprite_stretched(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
         let (sprite_index, image_index, x, y, w, h) = expect_args!(args, [any, any, any, any, any, any])?;
         let instance = self.room.instance_list.get(context.this);
-        let args = [
-            sprite_index,
-            image_index,
-            x,
-            y,
-            w,
-            h,
-            instance.image_blend.get().into(),
-            instance.image_alpha.get().into(),
-        ];
+        // gm8player: only GameMaker 8 goes by the instance's colour and alpha
+        let (blend, alpha) = if self.gms.is_some() {
+            (0xffffff, self.picture_alpha())
+        } else {
+            (instance.image_blend.get(), instance.image_alpha.get())
+        };
+        let args = [sprite_index, image_index, x, y, w, h, blend.into(), alpha.into()];
         self.draw_sprite_stretched_ext(context, &args)
     }
 
@@ -1523,13 +1614,24 @@ impl Game {
             } else {
                 image_index
             };
+            let (xscale, yscale) = (w / sprite.width.into(), h / sprite.height.into());
+            let (mut x, mut y) = (x, y);
+            if self.gms.is_some() {
+                // gm8player: GameMaker: Studio fills the box from (x, y), wherever the sprite's origin is, and draws
+                // nothing in a box that goes backwards
+                if w < 0.into() || h < 0.into() {
+                    return Ok(Default::default())
+                }
+                x += Real::from(sprite.origin_x) * xscale;
+                y += Real::from(sprite.origin_y) * yscale;
+            }
             if let Some(atlas_ref) = sprite.get_atlas_ref(image_index) {
                 self.renderer.draw_sprite(
                     atlas_ref,
                     x.into(),
                     y.into(),
-                    (w / sprite.width.into()).into(),
-                    (h / sprite.height.into()).into(),
+                    xscale.into(),
+                    yscale.into(),
                     0.0,
                     colour,
                     alpha.into(),
@@ -1556,14 +1658,45 @@ impl Game {
             1.into(),
             1.into(),
             0xFFFFFF.into(),
-            1.into(),
+            self.picture_alpha().into(),
         ])
+    }
+
+    /// gm8player: GameMaker: Studio only draws what's inside of the picture when it draws a part of it: returns the
+    /// part's left, top, width and height and its place, cut to a picture of the given size. GameMaker 8 games' parts
+    /// stay as they are.
+    fn gms_part_inside(
+        &self,
+        size: (u32, u32),
+        (mut left, mut top, mut width, mut height): (Real, Real, Real, Real),
+        (mut x, mut y): (Real, Real),
+        (xscale, yscale): (Real, Real),
+    ) -> (Real, Real, Real, Real, Real, Real) {
+        if self.gms.is_some() {
+            let zero = Real::from(0);
+            if left < zero {
+                x -= left * xscale;
+                width += left;
+                left = zero;
+            }
+            if top < zero {
+                y -= top * yscale;
+                height += top;
+                top = zero;
+            }
+            width = width.min(Real::from(size.0) - left).max(zero);
+            height = height.min(Real::from(size.1) - top).max(zero);
+        }
+        (left, top, width, height, x, y)
     }
 
     pub fn draw_sprite_part_ext(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
         let (sprite_index, image_index, left, top, width, height, x, y, xscale, yscale, colour, alpha) =
             expect_args!(args, [int, int, real, real, real, real, real, real, real, real, int, real])?;
         if let Some(sprite) = self.assets.sprites.get_asset(sprite_index) {
+            let size = (sprite.width, sprite.height);
+            let (left, top, width, height, x, y) =
+                self.gms_part_inside(size, (left, top, width, height), (x, y), (xscale, yscale));
             let image_index = if image_index < 0 {
                 self.room.instance_list.get(context.this).image_index.get().floor().to_i32()
             } else {
@@ -1654,7 +1787,7 @@ impl Game {
             1.into(),
             1.into(),
             0xffffff.into(),
-            1.into(),
+            self.picture_alpha().into(),
         ])
     }
 
@@ -1667,6 +1800,12 @@ impl Game {
             } else {
                 image_index
             };
+            // gm8player: GameMaker: Studio puts a copy's top left corner at (x, y), wherever the sprite's origin is
+            let (mut x, mut y) = (x, y);
+            if self.gms.is_some() {
+                x += Real::from(sprite.origin_x) * xscale;
+                y += Real::from(sprite.origin_y) * yscale;
+            }
             if let Some(atlas_ref) = sprite.get_atlas_ref(image_index) {
                 self.renderer.draw_sprite_tiled(
                     atlas_ref,
@@ -1688,7 +1827,8 @@ impl Game {
 
     pub fn draw_background(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (bg_index, x, y) = expect_args!(args, [any, any, any])?;
-        self.draw_background_ext(&[bg_index, x, y, 1.into(), 1.into(), 0.into(), 0xFFFFFF.into(), 1.into()])
+        let alpha = self.picture_alpha().into();
+        self.draw_background_ext(&[bg_index, x, y, 1.into(), 1.into(), 0.into(), 0xFFFFFF.into(), alpha])
     }
 
     pub fn draw_background_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -1715,7 +1855,7 @@ impl Game {
 
     pub fn draw_background_stretched(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (bg_index, x, y, w, h) = expect_args!(args, [any, any, any, any, any])?;
-        self.draw_background_stretched_ext(&[bg_index, x, y, w, h, 0xffffff.into(), 1.0.into()])
+        self.draw_background_stretched_ext(&[bg_index, x, y, w, h, 0xffffff.into(), self.picture_alpha().into()])
     }
 
     pub fn draw_background_stretched_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -1753,7 +1893,7 @@ impl Game {
             1.into(),
             1.into(),
             0xFFFFFF.into(),
-            1.into(),
+            self.picture_alpha().into(),
         ])
     }
 
@@ -1761,6 +1901,9 @@ impl Game {
         let (bg_index, left, top, width, height, x, y, xscale, yscale, colour, alpha) =
             expect_args!(args, [int, real, real, real, real, real, real, real, real, int, real])?;
         if let Some(background) = self.assets.backgrounds.get_asset(bg_index) {
+            let size = (background.width, background.height);
+            let (left, top, width, height, x, y) =
+                self.gms_part_inside(size, (left, top, width, height), (x, y), (xscale, yscale));
             if let Some(atlas_ref) = background.atlas_ref {
                 self.renderer.draw_sprite_partial(
                     atlas_ref,
@@ -1815,7 +1958,8 @@ impl Game {
 
     pub fn draw_background_tiled(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (bg_index, x, y) = expect_args!(args, [any, any, any])?;
-        self.draw_background_tiled_ext(&[bg_index, x, y, 1.into(), 1.into(), 0xFFFFFF.into(), 1.into()])
+        let alpha = self.picture_alpha().into();
+        self.draw_background_tiled_ext(&[bg_index, x, y, 1.into(), 1.into(), 0xFFFFFF.into(), alpha])
     }
 
     pub fn draw_background_tiled_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -2099,9 +2243,24 @@ impl Game {
         Ok(self.last_tile_id.into())
     }
 
-    pub fn tile_find(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("tile_find")
+    pub fn tile_find(&self, args: &[Value]) -> gml::Result<Value> {
+        let (x, y, foreground) = expect_args!(args, [real, real, bool])?;
+        let use_scaling = self.gm_version == Version::GameMaker8_1; // 8.1 bugfix, as in tile_layer_find
+        let mut iter_tile = self.room.tile_list.iter_by_drawing();
+        while let Some(handle) = iter_tile.next(&self.room.tile_list) {
+            let tile = self.room.tile_list.get(handle);
+            let xscale = if use_scaling { tile.xscale.get() } else { 0.into() };
+            let yscale = if use_scaling { tile.yscale.get() } else { 0.into() };
+            if (tile.depth.get() < 0.into()) == foreground
+                && x >= tile.x.get()
+                && x < tile.x.get() + xscale * tile.width.get().into()
+                && y >= tile.y.get()
+                && y < tile.y.get() + yscale * tile.height.get().into()
+            {
+                return Ok(tile.id.get().into())
+            }
+        }
+        Ok((-1).into())
     }
 
     pub fn tile_exists(&self, args: &[Value]) -> gml::Result<Value> {
@@ -2119,9 +2278,18 @@ impl Game {
         }
     }
 
-    pub fn tile_delete_at(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("tile_delete_at")
+    // gm8player: as gm8runner found, this takes the far edges as well, and tiles of depth 0 whatever `foreground` is
+    pub fn tile_delete_at(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (x, y, foreground) = expect_args!(args, [real, real, bool])?;
+        self.room.tile_list.remove_with(|tile| {
+            let depth = tile.depth.get();
+            (if foreground { depth <= 0.into() } else { depth >= 0.into() })
+                && x >= tile.x.get()
+                && x <= tile.x.get() + tile.xscale.get() * tile.width.get().into()
+                && y >= tile.y.get()
+                && y <= tile.y.get() + tile.yscale.get() * tile.height.get().into()
+        });
+        Ok(Default::default())
     }
 
     pub fn tile_layer_hide(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -2322,7 +2490,8 @@ impl Game {
 
     pub fn draw_surface(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (surf_id, x, y) = expect_args!(args, [any, any, any])?;
-        self.draw_surface_ext(&[surf_id, x, y, 1.into(), 1.into(), 0.into(), 0xffffff.into(), 1.into()])
+        let alpha = self.picture_alpha().into();
+        self.draw_surface_ext(&[surf_id, x, y, 1.into(), 1.into(), 0.into(), 0xffffff.into(), alpha])
     }
 
     pub fn draw_surface_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -2356,7 +2525,7 @@ impl Game {
                 yscale.into(),
                 0.into(),
                 0xffffff.into(),
-                1.into(),
+                self.picture_alpha().into(),
             ])
         } else {
             Ok(Default::default())
@@ -2376,7 +2545,8 @@ impl Game {
 
     pub fn draw_surface_part(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (surf_id, l, t, w, h, x, y) = expect_args!(args, [any, any, any, any, any, any, any])?;
-        self.draw_surface_part_ext(&[surf_id, l, t, w, h, x, y, 1.into(), 1.into(), 0xffffff.into(), 1.into()])
+        let alpha = self.picture_alpha().into();
+        self.draw_surface_part_ext(&[surf_id, l, t, w, h, x, y, 1.into(), 1.into(), 0xffffff.into(), alpha])
     }
 
     pub fn draw_surface_part_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -2429,7 +2599,8 @@ impl Game {
 
     pub fn draw_surface_tiled(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (surf_id, x, y) = expect_args!(args, [any, any, any])?;
-        self.draw_surface_tiled_ext(&[surf_id, x, y, 1.into(), 1.into(), 0xFFFFFF.into(), 1.into()])
+        let alpha = self.picture_alpha().into();
+        self.draw_surface_tiled_ext(&[surf_id, x, y, 1.into(), 1.into(), 0xFFFFFF.into(), alpha])
     }
 
     pub fn draw_surface_tiled_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -3111,9 +3282,12 @@ impl Game {
         }])
     }
 
-    pub fn action_splash_text(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("action_splash_text")
+    pub fn action_splash_text(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let fname = expect_args!(args, [bytes])?;
+        if let Some(text) = self.read_rich_text(&fname).filter(|text| !text.is_empty()) {
+            self.ask(Dialog::Message { text });
+        }
+        Ok(Default::default())
     }
 
     pub fn action_splash_image(&mut self, _args: &[Value]) -> gml::Result<Value> {
@@ -3126,24 +3300,24 @@ impl Game {
         not_implemented("action_splash_web")
     }
 
-    pub fn action_splash_settings(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 5
-        not_implemented("action_splash_settings")
+    pub fn action_splash_settings(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any, any, any])?;
+        Ok(Default::default())
     }
 
-    pub fn action_replace_sprite(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("action_replace_sprite")
+    pub fn action_replace_sprite(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (sprite, fname, imgnumb) = expect_args!(args, [any, any, any])?;
+        self.sprite_replace(&[sprite, fname, imgnumb, gml::TRUE.into(), gml::FALSE.into(), 0.into(), 0.into()])
     }
 
-    pub fn action_replace_sound(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("action_replace_sound")
+    pub fn action_replace_sound(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (sound, fname) = expect_args!(args, [any, any])?;
+        self.sound_replace(&[sound, fname, 0.into(), gml::TRUE.into()])
     }
 
-    pub fn action_replace_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("action_replace_background")
+    pub fn action_replace_background(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (background, fname) = expect_args!(args, [any, any])?;
+        self.background_replace(&[background, fname, gml::FALSE.into(), gml::FALSE.into()])
     }
 
     pub fn action_if_empty(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -3227,30 +3401,11 @@ impl Game {
         if let Some(script) = self.assets.scripts.get_asset(script_id) {
             let instructions = script.compiled.clone();
 
-            let mut new_context = Context::copy_with_args(
-                context,
-                [
-                    arg1,
-                    arg2,
-                    arg3,
-                    arg4,
-                    arg5,
-                    Default::default(),
-                    Default::default(),
-                    Default::default(),
-                    Default::default(),
-                    Default::default(),
-                    Default::default(),
-                    Default::default(),
-                    Default::default(),
-                    Default::default(),
-                    Default::default(),
-                    Default::default(),
-                ],
-                5,
-            );
-            self.execute(&instructions, &mut new_context)?;
-            Ok(new_context.return_value)
+            let mut new_args: [Value; 16] = Default::default();
+            for (dest, arg) in new_args.iter_mut().zip([arg1, arg2, arg3, arg4, arg5]) {
+                *dest = arg;
+            }
+            self.execute_with_arguments(&instructions, context, new_args, 5)
         } else {
             Err(gml::Error::NonexistentAsset(asset::Type::Script, script_id))
         }
@@ -3325,9 +3480,9 @@ impl Game {
         self.draw_text(&[x.into(), y.into(), format!("{}{}", caption, self.score).into()])
     }
 
-    pub fn action_highscore_show(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 5
-        not_implemented("action_highscore_show")
+    pub fn action_highscore_show(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any, any, any])?;
+        self.highscore_show(&[self.score.into()])
     }
 
     pub fn action_set_life(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -3646,9 +3801,10 @@ impl Game {
         Ok(Default::default())
     }
 
-    pub fn action_webpage(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("action_webpage")
+    // gm8player: like action_webpage in GM8, which just calls it
+    pub fn action_webpage(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let address = expect_args!(args, [any])?;
+        self.execute_shell(&[address, "".into()])
     }
 
     pub fn action_draw_sprite(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -3888,7 +4044,12 @@ impl Game {
     pub fn randomize(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         match self.play_type {
-            PlayType::Normal => self.rand.randomize(),
+            PlayType::Normal => {
+                self.rand.randomize();
+                // gm8player: kept for bug reports, and the same again when one is played back (see report.rs)
+                let seed = crate::report::random_seed(self.rand.seed());
+                self.rand.set_seed(seed);
+            },
             PlayType::Record => {
                 self.rand.randomize();
                 self.stored_events.push_back(replay::Event::Randomize(self.rand.seed()));
@@ -4129,17 +4290,30 @@ impl Game {
         }
     }
 
+    // gm8player: in GM8.1, which has its strings in UTF-8, this is a character of the font's own encoding
     pub fn chr(&self, args: &[Value]) -> gml::Result<Value> {
-        // TODO: use font to decode if not sprite font
-        Self::ansi_char(args)
+        let code = expect_args!(args, [int])? as u8;
+        if self.gm_version == Version::GameMaker8_0 || code < 0x80 {
+            return Ok(vec![code].into())
+        }
+        let font = self.assets.fonts.get_asset(self.draw_font_id).map(|x| x.as_ref()).unwrap_or(&self.default_font);
+        let encoding = font.get_encoding(encoding_rs::WINDOWS_1252);
+        Ok(encoding.decode_without_bom_handling(&[code]).0.into_owned().into())
     }
 
     pub fn ansi_char(args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [int]).map(|x| vec![x as u8].into())
     }
 
-    pub fn ord(args: &[Value]) -> gml::Result<Value> {
-        expect_args!(args, [bytes]).map(|s| s.as_ref().get(0).copied().map(f64::from).unwrap_or_default().into())
+    pub fn ord(&self, args: &[Value]) -> gml::Result<Value> {
+        let string = expect_args!(args, [bytes])?;
+        let first = string.as_ref().first().copied().unwrap_or(0);
+        if self.gm_version == Version::GameMaker8_1 && first >= 0x80 {
+            // gm8player: a whole character, as gm8runner found
+            let character = self.decode_str(string.as_ref()).chars().next().unwrap_or('\0');
+            return Ok(u32::from(character).into())
+        }
+        Ok(i32::from(first).into())
     }
 
     pub fn string_length(&self, args: &[Value]) -> gml::Result<Value> {
@@ -4164,6 +4338,8 @@ impl Game {
 
     pub fn string_pos(&self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [bytes, bytes]).map(|(query, main_string)| match self.gm_version {
+            // gm8player: nothing is never found
+            _ if query.as_ref().is_empty() => Default::default(),
             Version::GameMaker8_0 => {
                 let query = query.as_ref();
                 Value::Real(Real::from(
@@ -4178,9 +4354,9 @@ impl Game {
             Version::GameMaker8_1 => {
                 let query = self.decode_str(query.as_ref());
                 let main_string = self.decode_str(main_string.as_ref());
-                Value::Real(Real::from(
-                    main_string.as_ref().find(query.as_ref()).map(|p| p + 1).unwrap_or_default() as f64
-                ))
+                // gm8player: counted in characters, as all of these functions do (this used to count bytes)
+                let position = main_string.find(query.as_ref()).map_or(0, |p| main_string[..p].chars().count() + 1);
+                position.into()
             },
         })
     }
@@ -4277,6 +4453,9 @@ impl Game {
     pub fn string_replace(args: &[Value]) -> gml::Result<Value> {
         let (s, sub, rep) = expect_args!(args, [bytes, bytes, bytes])?;
         let (s, sub, rep) = (s.as_ref(), sub.as_ref(), rep.as_ref());
+        if sub.is_empty() {
+            return Ok(s.into())
+        }
         // could be faster but i'm feeling lazy
         for i in 0..s.as_ref().len() {
             if s[i..].starts_with(sub.as_ref()) {
@@ -4316,8 +4495,10 @@ impl Game {
     }
 
     pub fn string_count(args: &[Value]) -> gml::Result<Value> {
-        expect_args!(args, [string, string])
-            .map(|(ss, s)| Value::Real(Real::from(s.as_ref().matches(ss.as_ref()).count() as f64)))
+        expect_args!(args, [string, string]).map(|(ss, s)| match ss.as_ref() {
+            "" => Default::default(),
+            ss => s.as_ref().matches(ss).count().into(),
+        })
     }
 
     pub fn dot_product(args: &[Value]) -> gml::Result<Value> {
@@ -4844,13 +5025,17 @@ impl Game {
             instance.path_positionprevious.set(instance.path_position.get());
             instance.path_scale.set(Real::from(1.0));
             instance.path_orientation.set(Real::from(0.0));
+            instance.path_xstart.set(instance.x.get());
+            instance.path_ystart.set(instance.y.get());
             if absolute {
                 let path_start = if forwards { path.start } else { path.end };
                 instance.x.set(path_start.x);
                 instance.y.set(path_start.y);
+                // gm8player: GameMaker: Studio always places the path by its start
+                let placed_by = if self.gms.is_some() { path.start } else { path_start };
+                instance.path_xstart.set(placed_by.x);
+                instance.path_ystart.set(placed_by.y);
             }
-            instance.path_xstart.set(instance.x.get());
-            instance.path_ystart.set(instance.y.get());
         } else {
             instance.path_index.set(path_id.min(-1));
         }
@@ -4877,34 +5062,97 @@ impl Game {
 
     pub fn mp_linear_path(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
         let (path_id, xg, yg, step_size, checkall) = expect_args!(args, [int, real, real, real, bool])?;
-        // we use a closure that needs a &Game for the collision calls, so we can't have a &mut Path
-        // so this function needs to own the path while that closure's being used
-        if let Some(mut path) =
-            usize::try_from(path_id).ok().and_then(|id| self.assets.paths.get_mut(id)).and_then(Option::take)
-        {
-            let inst = self.room.instance_list.get(context.this);
-            let coll = || {
-                if checkall {
-                    self.check_collision_any(context.this).is_some()
-                } else {
-                    self.check_collision_solid(context.this).is_some()
-                }
-            };
-            pathfinding::make_path(inst, &mut path, |inst| {
-                let (old_x, old_y) = (inst.x.get(), inst.y.get());
-                if pathfinding::linear_step(xg, yg, step_size, inst, coll) {
-                    pathfinding::PathGenResult::Done
-                } else if inst.x.get() == old_x && inst.y.get() == old_y {
-                    pathfinding::PathGenResult::Failed
-                } else {
-                    pathfinding::PathGenResult::NotDone
-                }
-            });
-            self.assets.paths[path_id as usize] = Some(path);
-            Ok(Default::default())
-        } else {
-            Err(gml::Error::NonexistentAsset(asset::Type::Path, path_id))
+        self.linear_path(context, path_id, (xg, yg), step_size, checkall.then_some(gml::ALL))
+    }
+
+    /// gm8player: whether an instance touches what's in the way in the mp_ functions: an object or an instance, or solid
+    /// instances if it's None
+    fn in_the_way(&self, context: &Context, obstacle: Option<i32>) -> bool {
+        match obstacle {
+            None => self.check_collision_solid(context.this).is_some(),
+            Some(gml::ALL) => self.check_collision_any(context.this).is_some(),
+            Some(gml::SELF) => false,
+            Some(gml::OTHER) => self.check_collision(context.this, context.other),
+            Some(obj) => self.find_instance_with(obj, |handle| self.check_collision(context.this, handle)).is_some(),
         }
+    }
+
+    /// gm8player: makes a path of an instance's steps until one says that it's there or that it can't go on. The
+    /// instance itself stays where it is.
+    fn plan_path(
+        &mut self,
+        context: &Context,
+        path_id: i32,
+        obstacle: Option<i32>,
+        mut step: impl FnMut(&Instance, &dyn Fn() -> bool) -> pathfinding::PathGenResult,
+    ) -> gml::Result<Value> {
+        let path = usize::try_from(path_id).ok().and_then(|id| self.assets.paths.get_mut(id));
+        // It's taken out for as long as the steps need the game
+        let Some(mut path) = path.and_then(Option::take) else {
+            return Err(gml::Error::NonexistentAsset(asset::Type::Path, path_id))
+        };
+        let instance = self.room.instance_list.get(context.this);
+        let in_the_way = || self.in_the_way(context, obstacle);
+        let there = pathfinding::make_path(instance, &mut path, |instance| step(instance, &in_the_way));
+        self.assets.paths[path_id as usize] = Some(path);
+        Ok(there.into())
+    }
+
+    /// gm8player: mp_linear_path and mp_linear_path_object
+    fn linear_path(
+        &mut self,
+        context: &Context,
+        path_id: i32,
+        (x, y): (Real, Real),
+        step_size: Real,
+        obstacle: Option<i32>,
+    ) -> gml::Result<Value> {
+        self.plan_path(context, path_id, obstacle, |instance, in_the_way| {
+            let before = (instance.x.get(), instance.y.get());
+            pathfinding::linear_step(x, y, step_size, instance, in_the_way);
+            match (instance.x.get(), instance.y.get()) {
+                now if now == (x, y) => pathfinding::PathGenResult::Done,
+                now if now == before => pathfinding::PathGenResult::Failed,
+                _ => pathfinding::PathGenResult::NotDone,
+            }
+        })
+    }
+
+    /// gm8player: mp_potential_path and mp_potential_path_object. The path may be `factor` times as long as the way
+    /// there is far.
+    fn potential_path(
+        &mut self,
+        context: &Context,
+        path_id: i32,
+        (x, y): (Real, Real),
+        step_size: Real,
+        factor: Real,
+        obstacle: Option<i32>,
+    ) -> gml::Result<Value> {
+        let settings = self.potential_step_settings;
+        let instance = self.room.instance_list.get(context.this);
+        let far = |from: (Real, Real), to: (Real, Real)| (from.0 - to.0).into_inner().hypot((from.1 - to.1).into_inner());
+        let mut left = far((instance.x.get(), instance.y.get()), (x, y)) * factor.into_inner();
+        let possible = factor >= 1.into() && step_size > 0.into();
+        let mut turned = Real::from(0);
+        self.plan_path(context, path_id, obstacle, |instance, in_the_way| {
+            let before = (instance.x.get(), instance.y.get());
+            if !possible {
+                return pathfinding::PathGenResult::Failed
+            }
+            pathfinding::potential_step(x, y, step_size, &settings, instance, in_the_way);
+            let now = (instance.x.get(), instance.y.get());
+            left -= far(before, now);
+            // If it only turned, the next step might find a way, but not after it has turned all the way round
+            turned = if now == before { turned + settings.max_rotation } else { 0.into() };
+            if now == (x, y) {
+                pathfinding::PathGenResult::Done
+            } else if left < 0.0 || turned >= 360.into() || (now == before && !settings.rotate_on_spot) {
+                pathfinding::PathGenResult::Failed
+            } else {
+                pathfinding::PathGenResult::NotDone
+            }
+        })
     }
 
     pub fn mp_linear_step_object(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -4917,9 +5165,9 @@ impl Game {
         .into())
     }
 
-    pub fn mp_linear_path_object(&mut self, _context: &mut Context, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 5
-        not_implemented("mp_linear_path_object")
+    pub fn mp_linear_path_object(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        let (path_id, xg, yg, step_size, obj) = expect_args!(args, [int, real, real, real, int])?;
+        self.linear_path(context, path_id, (xg, yg), step_size, Some(obj))
     }
 
     pub fn mp_potential_settings(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -4952,9 +5200,10 @@ impl Game {
         .into())
     }
 
-    pub fn mp_potential_path(&mut self, _context: &mut Context, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 6
-        not_implemented("mp_potential_path")
+    pub fn mp_potential_path(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        let (path_id, xg, yg, step_size, factor, checkall) = expect_args!(args, [int, real, real, real, real, bool])?;
+        let target = checkall.then_some(gml::ALL);
+        self.potential_path(context, path_id, (xg, yg), step_size, factor, target)
     }
 
     pub fn mp_potential_step_object(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -4974,9 +5223,9 @@ impl Game {
         .into())
     }
 
-    pub fn mp_potential_path_object(&mut self, _context: &mut Context, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 6
-        not_implemented("mp_potential_path_object")
+    pub fn mp_potential_path_object(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        let (path_id, xg, yg, step_size, factor, obj) = expect_args!(args, [int, real, real, real, real, int])?;
+        self.potential_path(context, path_id, (xg, yg), step_size, factor, Some(obj))
     }
 
     pub fn mp_grid_create(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -5109,14 +5358,76 @@ impl Game {
         }
     }
 
-    pub fn mp_grid_add_instances(&mut self, _context: &mut Context, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("mp_grid_add_instances")
+    pub fn mp_grid_add_instances(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        let (id, object_id, precise) = expect_args!(args, [int, int, bool])?;
+        let instances = match object_id {
+            gml::SELF => vec![context.this],
+            gml::OTHER => vec![context.other],
+            _ => {
+                let found = std::cell::RefCell::new(Vec::new());
+                self.find_instance_with(object_id, |handle| {
+                    found.borrow_mut().push(handle);
+                    false
+                });
+                found.into_inner()
+            },
+        };
+        let mut cells = Vec::new();
+        let grid = match self.mpgrids.get(id) {
+            Some(grid) => grid,
+            None => {
+                return Err(gml::Error::FunctionError(
+                    "mp_grid_add_instances".into(),
+                    pathfinding::Error::NonexistentStructure(id).into(),
+                ))
+            },
+        };
+        for handle in instances {
+            let instance = self.room.instance_list.get(handle);
+            let mask = if instance.mask_index.get() < 0 { &instance.sprite_index } else { &instance.mask_index };
+            instance.update_bbox(self.assets.sprites.get_asset(mask.get()).map(|x| x.as_ref()));
+            let (left, top) = grid.cell_near(instance.bbox_left.get(), instance.bbox_top.get());
+            let (right, bottom) = grid.cell_near(instance.bbox_right.get(), instance.bbox_bottom.get());
+            for x in left..=right {
+                for y in top..=bottom {
+                    let (x1, y1) = grid.corner(x, y);
+                    let (x2, y2) = (x1 + grid.cellwidth, y1 + grid.cellheight);
+                    if !precise || self.check_collision_rectangle(handle, x1, y1, x2, y2, true) {
+                        cells.push((x, y));
+                    }
+                }
+            }
+        }
+        if let Some(grid) = self.mpgrids.get_mut(id) {
+            for (x, y) in cells {
+                grid.set(x, y, -1);
+            }
+        }
+        Ok(Default::default())
     }
 
-    pub fn mp_grid_path(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 7
-        not_implemented("mp_grid_path")
+    pub fn mp_grid_path(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (id, path_id, xstart, ystart, xgoal, ygoal, diagonal) =
+            expect_args!(args, [int, int, int, int, int, int, bool])?;
+        let grid = self.mpgrids.get(id).ok_or_else(|| {
+            gml::Error::FunctionError("mp_grid_path".into(), pathfinding::Error::NonexistentStructure(id).into())
+        })?;
+        let path = match self.assets.paths.get_asset_mut(path_id) {
+            Some(path) => path,
+            None => return Ok(gml::FALSE.into()),
+        };
+        match grid.find_path((xstart, ystart), (xgoal, ygoal), diagonal) {
+            Some(points) => {
+                path.points = points
+                    .into_iter()
+                    .map(|(x, y)| asset::path::Point { x: x.into(), y: y.into(), speed: 100.into() })
+                    .collect();
+                path.closed = false;
+                path.update();
+                Ok(gml::TRUE.into())
+            },
+            None => Ok(gml::FALSE.into()),
+        }
     }
 
     pub fn mp_grid_draw(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -5545,9 +5856,20 @@ impl Game {
         Ok(Default::default())
     }
 
-    pub fn position_change(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("position_change")
+    pub fn position_change(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (x, y, object, run_events) = expect_args!(args, [real, real, int, bool])?;
+        let mut there = Vec::new();
+        let mut iter = self.room.instance_list.iter_by_drawing();
+        while let Some(handle) = iter.next(&self.room.instance_list) {
+            if self.check_collision_point(handle, x, y, true) {
+                there.push(handle);
+            }
+        }
+        for handle in there {
+            let mut context = Context::with_single_instance(handle);
+            self.instance_change(&mut context, &[object.into(), run_events.into()])?;
+        }
+        Ok(Default::default())
     }
 
     pub fn instance_deactivate_all(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -5829,7 +6151,11 @@ impl Game {
                 let duration = std::time::Duration::from_millis(millis);
                 match self.play_type {
                     PlayType::Normal => {
-                        datetime::sleep(duration);
+                        // gm8player: bug reports (see report.rs) and tests can be played back as fast as it goes
+                        let testing = crate::report::replaying() || crate::devtest::config().is_some();
+                        if self.frame_limiter || !testing {
+                            datetime::sleep(duration);
+                        }
                         self.process_window_events();
                     },
                     PlayType::Record => (),
@@ -6256,10 +6582,9 @@ impl Game {
     pub fn file_delete(&self, args: &[Value]) -> gml::Result<Value> {
         let filename = expect_args!(args, [bytes])?;
         let filename = self.decode_str(filename.as_ref());
-        match file::delete(file::to_path(&filename).as_ref()) {
-            Ok(()) => Ok(Default::default()),
-            Err(e) => Err(gml::Error::FunctionError("file_delete".into(), e.to_string())),
-        }
+        // gm8player: a file that can't be deleted is no error in GM8
+        let _ = file::delete(file::to_path(&filename).as_ref());
+        Ok(Default::default())
     }
 
     pub fn file_rename(&self, args: &[Value]) -> gml::Result<Value> {
@@ -6301,67 +6626,20 @@ impl Game {
     }
 
     pub fn file_find_first(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (path, attribs) = expect_args!(args, [string, int])?;
-        if path.ends_with("/") || path.ends_with("\\") {
-            // match nothing
-            self.file_finder = None;
-            return Ok(b"".as_ref().into())
-        }
-        // unwrap arguments
-        let path: &str = path.as_ref();
-        let include_read_only = (attribs & 1) != 0;
-        let include_hidden = (attribs & 2) != 0;
-        let include_sys_file = (attribs & 4) != 0;
-        let include_volume_id = (attribs & 8) != 0;
-        let include_directory = (attribs & 16) != 0;
-        let include_archive = (attribs & 32) != 0;
-        match glob::glob_with(path, glob::MatchOptions { case_sensitive: false, ..Default::default() }) {
-            Ok(paths) => {
-                // add . and .. to start if necessary
-                let path: &std::path::Path = path.as_ref();
-                let preceding: Vec<std::path::PathBuf> = match path.file_name().and_then(|p| p.to_str()) {
-                    Some("*") | Some(".*") | Some("*.") => vec![".".into(), "..".into()],
-                    Some(".") => vec![".".into()],
-                    Some("..") => vec!["..".into()],
-                    _ => vec![],
-                };
-                self.file_finder = Some(Box::new(
-                    preceding.into_iter().chain(
-                        paths
-                            .filter_map(Result::ok)
-                            .filter(move |p| {
-                                let md = match p.metadata() {
-                                    Ok(m) => m,
-                                    Err(_) => return false,
-                                };
-                                let is_dir = md.is_dir();
-                                // false means the check isn't in yet
-                                // also note: apparently directories are read only?
-                                (include_read_only || is_dir || !md.permissions().readonly())
-                                    && (include_hidden || !false)
-                                    && (include_sys_file || !false)
-                                    && (include_volume_id || !false)
-                                    && (include_directory || !is_dir)
-                                    && (include_archive || !false)
-                            })
-                            .map(|p| p.file_name().map(|p| p.into()).unwrap_or(p)),
-                    ),
-                ));
-                self.file_find_next(&[])
-            },
-            Err(e) => Err(gml::Error::FunctionError("file_find_first".into(), e.to_string())),
-        }
+        let (mask, attributes) = expect_args!(args, [string, int])?;
+        self.file_finder = Some(file::find(&mask, attributes).into_iter());
+        self.file_find_next(&[])
     }
 
     pub fn file_find_next(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
-        while let Some(p) = self.file_finder.as_mut().and_then(|ff| ff.next()) {
-            if let Some(p) = p.to_str().and_then(|p| self.encode_str_maybe(p)) {
-                return Ok(Value::from(p.as_ref()))
+        while let Some(name) = self.file_finder.as_mut().and_then(|names| names.next()) {
+            if let Some(name) = self.encode_str_maybe(&name) {
+                return Ok(Value::from(name.as_ref()))
             }
         }
         self.file_finder = None;
-        Ok(b"".as_ref().into())
+        Ok("".into())
     }
 
     pub fn file_find_close(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -6370,9 +6648,19 @@ impl Game {
         Ok(Default::default())
     }
 
-    pub fn file_attributes(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("file_attributes")
+    // gm8player: the only attribute told is whether it's a folder. The others are those of an ordinary file.
+    pub fn file_attributes(&self, args: &[Value]) -> gml::Result<Value> {
+        let (path, wanted) = expect_args!(args, [bytes, int])?;
+        let path = self.decode_str(path.as_ref());
+        let path = file::to_path(&path);
+        let attributes = if file::dir_exists(path.as_ref()) {
+            16 // fa_directory
+        } else if file::file_exists(path.as_ref()) {
+            32 // fa_archive
+        } else {
+            return Ok(gml::FALSE.into())
+        };
+        Ok((attributes & wanted == wanted).into())
     }
 
     pub fn filename_name(args: &[Value]) -> gml::Result<Value> {
@@ -6426,7 +6714,7 @@ impl Game {
 
     pub fn export_include_file(&mut self, args: &[Value]) -> gml::Result<Value> {
         let name = expect_args!(args, [bytes])?;
-        let temp_directory = self.decode_str(self.temp_directory.as_ref()).into_owned().into();
+        let temp_directory = file::to_path(&self.decode_str(self.temp_directory.as_ref())).into_owned().into();
         let program_directory = self.decode_str(self.program_directory.as_ref()).into_owned().into();
         if let Some(file) = self.included_files.iter_mut().filter(|i| name.eq_ignore_ascii_case(i.name.as_ref())).next()
         {
@@ -6441,7 +6729,7 @@ impl Game {
 
     pub fn export_include_file_location(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (name, path) = expect_args!(args, [bytes, bytes])?;
-        let path = self.decode_str(path.as_ref());
+        let path = file::to_path(&self.decode_str(path.as_ref())).into_owned();
         if let Some(file) = self.included_files.iter_mut().filter(|i| name.eq_ignore_ascii_case(i.name.as_ref())).next()
         {
             let path_ref: &str = path.as_ref();
@@ -6574,8 +6862,13 @@ impl Game {
 
     pub fn environment_get_variable(&self, args: &[Value]) -> gml::Result<Value> {
         let name = expect_args!(args, [bytes])?;
+        let name = self.decode_str(name.as_ref());
+        // gm8player: a phone only has stand-ins for a Windows user's folders
+        if let Some(value) = crate::game::user_folders::variable(&name) {
+            return Ok(value.as_str().into())
+        }
         // get environment variable
-        let env_os = std::env::var_os(self.decode_str(name.as_ref()).as_ref()).unwrap_or("".into());
+        let env_os = std::env::var_os(name.as_ref()).unwrap_or("".into());
         // convert to bytes, "" if impossible
         let env = env_os.to_str().and_then(|s| self.encode_str_maybe(s)).unwrap_or(b"".as_ref().into());
         Ok(env.as_ref().into())
@@ -6790,7 +7083,7 @@ impl Game {
 
     pub fn disk_free(&self, args: &[Value]) -> gml::Result<Value> {
         #[cfg(target_os = "windows")]
-        if self.play_type == PlayType::Normal {
+        if self.play_type == PlayType::Normal && !crate::report::from_elsewhere() {
             let path = match args.get(0).clone() {
                 Some(Value::Str(p)) => p.as_ref().get(0).map(|&x| x as char),
                 _ => None,
@@ -6804,7 +7097,7 @@ impl Game {
 
     pub fn disk_size(&self, args: &[Value]) -> gml::Result<Value> {
         #[cfg(target_os = "windows")]
-        if self.play_type == PlayType::Normal {
+        if self.play_type == PlayType::Normal && !crate::report::from_elsewhere() {
             let path = match args.get(0).clone() {
                 Some(Value::Str(p)) => p.as_ref().get(0).map(|&x| x as char),
                 _ => None,
@@ -6815,79 +7108,80 @@ impl Game {
         Ok((0x1_00000_00000u64 as f64).into())
     }
 
-    pub fn splash_set_caption(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_caption")
+    // gm8player: how the splash functions show things is up to the app
+    pub fn splash_set_caption(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_fullscreen(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_fullscreen")
+    pub fn splash_set_fullscreen(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_border(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_border")
+    pub fn splash_set_border(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_size(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("splash_set_size")
+    pub fn splash_set_size(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_position(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("splash_set_position")
+    pub fn splash_set_position(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_adapt(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_adapt")
+    pub fn splash_set_adapt(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_top(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_top")
+    pub fn splash_set_top(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_color(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_color")
+    pub fn splash_set_color(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_main(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_main")
+    pub fn splash_set_main(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_scale(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_scale")
+    pub fn splash_set_scale(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_cursor(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_cursor")
+    pub fn splash_set_cursor(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_interrupt(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_interrupt")
+    pub fn splash_set_interrupt(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_stop_key(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_stop_key")
+    pub fn splash_set_stop_key(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_close_button(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_close_button")
+    pub fn splash_set_close_button(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn splash_set_stop_mouse(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("splash_set_stop_mouse")
+    pub fn splash_set_stop_mouse(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
     pub fn splash_show_video(&mut self, _args: &[Value]) -> gml::Result<Value> {
@@ -6900,9 +7194,9 @@ impl Game {
         not_implemented("splash_show_image")
     }
 
-    pub fn splash_show_text(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("splash_show_text")
+    pub fn splash_show_text(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (fname, _delay) = expect_args!(args, [any, any])?;
+        self.action_splash_text(&[fname])
     }
 
     pub fn splash_show_web(&mut self, _args: &[Value]) -> gml::Result<Value> {
@@ -6920,9 +7214,10 @@ impl Game {
         not_implemented("show_video")
     }
 
-    pub fn show_text(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("show_text")
+    // gm8player: shown in a message box, so there are no colours, and the player says when to go on
+    pub fn show_text(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (fname, _full, _colour, _delay) = expect_args!(args, [any, any, any, any])?;
+        self.action_splash_text(&[fname])
     }
 
     // Pop-up boxes: local change for the gm8player port, see game/dialogs.rs. They take any value, as GM8 does.
@@ -6936,10 +7231,10 @@ impl Game {
     /// it was up are let go of straight away: GM8 reads keyboard_check_direct from the keyboard at the time, while here
     /// input is otherwise taken in once a frame. Without this, the signs in I Wanna See The Moon, which check the up
     /// key directly and show their box from an alarm, would see it still held and show the box a second time.
-    fn ask(&mut self, dialog: Dialog) -> dialogs::Answer {
-        let answer = dialogs::ask(dialog);
+    pub fn ask(&mut self, dialog: Dialog) -> dialogs::Answer {
+        let answer = crate::report::dialog_answer(|| dialogs::ask(dialog));
         // Dev tests: keys let go of while the box was up (GM8DEV_KEYS "box:-VK")
-        self.simulated_keys.extend(crate::devtest::take_box_keys());
+        crate::devtest::press_box_keys();
         self.process_window_events();
         answer
     }
@@ -6957,84 +7252,164 @@ impl Game {
     }
 
     pub fn show_error(&mut self, args: &[Value]) -> gml::Result<Value> {
-        let (text, _abort) = expect_args!(args, [bytes, bool])?;
+        let (text, abort) = expect_args!(args, [bytes, bool])?;
         let text = self.decode_str(text.as_ref());
-        Err(gml::Error::FunctionError("show_error".into(), text.into()))
+        let error = gml::Error::FunctionError("show_error".into(), text.into());
+        // gm8player: unlike other errors, this one doesn't stop the code that shows it
+        if abort {
+            self.abort_on_errors = true;
+            return Err(error)
+        }
+        self.goes_on_after(error)
     }
 
-    pub fn show_info(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("show_info")
+    pub fn show_info(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        self.show_information();
+        Ok(Default::default())
     }
 
-    pub fn load_info(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("load_info")
+    /// gm8player: the highscore list is kept with the game's registry values, so that it's still there next time
+    fn highscore_key(&self) -> Vec<u8> {
+        [&registry::game_key(self.game_id)[..], b"\\Highscores"].concat()
     }
 
-    pub fn highscore_show(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("highscore_show")
+    fn highscore(&self, place: i32) -> (gml::String, f64) {
+        let key = self.highscore_key();
+        let name = format!("name{}", place);
+        if registry::exists(None, &key, name.as_bytes()) {
+            let score = registry::read_real(None, &key, format!("score{}", place).as_bytes());
+            (registry::read_string(None, &key, name.as_bytes()).into(), score)
+        } else {
+            ("<nobody>".into(), 0.0)
+        }
     }
 
-    pub fn highscore_set_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("highscore_set_background")
+    fn set_highscore(&self, place: i32, (name, score): (gml::String, f64)) {
+        let key = self.highscore_key();
+        registry::write_string(None, &key, format!("name{}", place).as_bytes(), name.as_ref());
+        registry::write_real(None, &key, format!("score{}", place).as_bytes(), score);
     }
 
-    pub fn highscore_set_border(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("highscore_set_border")
+    /// Asks for the player's name if the score is good enough for the list
+    fn ask_highscore(&mut self, score: f64) {
+        let score = Real::from(score).round().to_i32();
+        if f64::from(score) > self.highscore(10).1 {
+            let text = "Enter your name:".into();
+            let answer = self.ask(Dialog::Input { text, default: "player".into(), number: false });
+            let name = if answer.text.is_empty() { "<nobody>".into() } else { self.encode_typed(&answer.text) };
+            let _ = self.highscore_add(&[Value::Str(name), score.into()]);
+        }
     }
 
-    pub fn highscore_set_font(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("highscore_set_font")
+    pub fn load_info(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let fname = expect_args!(args, [bytes])?;
+        if let Some(text) = self.read_rich_text(&fname) {
+            self.information = text;
+        }
+        Ok(Default::default())
     }
 
-    pub fn highscore_set_strings(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("highscore_set_strings")
+    /// gm8player: the text of a text file or an RTF file
+    fn read_rich_text(&self, fname: &gml::String) -> Option<String> {
+        let fname = self.decode_str(fname.as_ref());
+        let file = std::fs::read(file::to_path(&fname).as_ref()).ok()?;
+        Some(gml::rtf::text(&file, self.encoding))
     }
 
-    pub fn highscore_set_colors(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("highscore_set_colors")
+    pub fn highscore_show(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let score = expect_args!(args, [real])?;
+        if score >= 0.into() {
+            self.ask_highscore(score.into());
+        }
+        let lines = (1..=10).map(|place| {
+            let (name, score) = self.highscore(place);
+            format!("{}. {}  {}", place, self.decode_str(name.as_ref()), score)
+        });
+        let text = lines.collect::<Vec<_>>().join("\n");
+        self.ask(Dialog::Message { text });
+        Ok(Default::default())
     }
 
-    pub fn highscore_show_ext(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 7
-        not_implemented("highscore_show_ext")
+    // What the list looks like is up to the app
+    pub fn highscore_set_background(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn highscore_clear(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("highscore_clear")
+    pub fn highscore_set_border(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn highscore_add(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("highscore_add")
+    pub fn highscore_set_font(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any])?;
+        Ok(Default::default())
     }
 
-    pub fn highscore_add_current(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("highscore_add_current")
+    pub fn highscore_set_strings(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any])?;
+        Ok(Default::default())
     }
 
-    pub fn highscore_value(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("highscore_value")
+    pub fn highscore_set_colors(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any])?;
+        Ok(Default::default())
     }
 
-    pub fn highscore_name(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("highscore_name")
+    pub fn highscore_show_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let score = expect_args!(args, [any, any, any, any, any, any, any])?.0;
+        self.highscore_show(&[score])
     }
 
-    pub fn draw_highscore(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("draw_highscore")
+    pub fn highscore_clear(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        (1..=10).for_each(|place| self.set_highscore(place, ("<nobody>".into(), 0.0)));
+        Ok(Default::default())
+    }
+
+    pub fn highscore_add(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (name, score) = expect_args!(args, [bytes, int])?;
+        let score = f64::from(score);
+        if let Some(place) = (1..=10).find(|&place| score > self.highscore(place).1) {
+            for lower in (place..10).rev() {
+                self.set_highscore(lower + 1, self.highscore(lower));
+            }
+            self.set_highscore(place, (name, score));
+        }
+        Ok(Default::default())
+    }
+
+    pub fn highscore_add_current(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        self.ask_highscore(self.score.into());
+        Ok(Default::default())
+    }
+
+    pub fn highscore_value(&self, args: &[Value]) -> gml::Result<Value> {
+        let place = expect_args!(args, [int])?;
+        Ok(if (1..=10).contains(&place) { self.highscore(place).1.into() } else { Default::default() })
+    }
+
+    pub fn highscore_name(&self, args: &[Value]) -> gml::Result<Value> {
+        let place = expect_args!(args, [int])?;
+        Ok(if (1..=10).contains(&place) { Value::Str(self.highscore(place).0) } else { "".into() })
+    }
+
+    pub fn draw_highscore(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (x1, y1, x2, y2) = expect_args!(args, [real, real, real, real])?;
+        let aligned = (self.draw_halign, self.draw_valign);
+        self.draw_valign = draw::Valign::Top;
+        for place in 1..=10 {
+            let (name, score) = self.highscore(place);
+            let y = y1 + (y2 - y1) * Real::from(place - 1) / 10.into();
+            self.draw_halign = draw::Halign::Left;
+            self.draw_text(&[x1.into(), y.into(), Value::Str(name)])?;
+            self.draw_halign = draw::Halign::Right;
+            self.draw_text(&[x2.into(), y.into(), score.into()])?;
+        }
+        (self.draw_halign, self.draw_valign) = aligned;
+        Ok(Default::default())
     }
 
     pub fn show_message_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -7047,98 +7422,74 @@ impl Game {
         Ok(f64::from(self.ask(Dialog::Buttons { text, buttons }).button).into())
     }
 
-    pub fn message_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("message_background")
-        // TODO
+    // gm8player: what message boxes look like is up to the app
+    pub fn message_background(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(Default::default())
     }
 
-    pub fn message_button(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("message_button")
-        // TODO
+    pub fn message_button(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(Default::default())
     }
 
-    pub fn message_alpha(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("message_alpha")
-        // TODO
+    pub fn message_alpha(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(Default::default())
     }
 
-    pub fn message_text_font(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        //not_implemented("message_text_font")
-        // TODO
+    pub fn message_text_font(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any, any])?;
         Ok(Default::default())
     }
 
-    pub fn message_button_font(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        //not_implemented("message_button_font")
-        // TODO
+    pub fn message_button_font(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any, any])?;
         Ok(Default::default())
     }
 
-    pub fn message_input_font(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        //not_implemented("message_input_font")
-        // TODO
+    pub fn message_input_font(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any, any])?;
         Ok(Default::default())
     }
 
-    pub fn message_text_charset(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        //not_implemented("message_text_charset")
-        // TODO
+    pub fn message_text_charset(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any])?;
         Ok(Default::default())
     }
 
-    pub fn message_mouse_color(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("message_mouse_color")
-        // TODO
+    pub fn message_mouse_color(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(Default::default())
     }
 
-    pub fn message_input_color(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("message_input_color")
-        // TODO
+    pub fn message_input_color(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(Default::default())
     }
 
-    pub fn message_position(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        //not_implemented("message_position")
-        // TODO
+    pub fn message_position(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any])?;
         Ok(Default::default())
     }
 
-    pub fn message_size(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        //not_implemented("message_size")
-        // TODO
+    pub fn message_size(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any])?;
         Ok(Default::default())
     }
 
-    pub fn message_caption(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        //not_implemented("message_caption")
-        // TODO
+    pub fn message_caption(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any])?;
         Ok(Default::default())
     }
 
-    pub fn show_menu(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("show_menu")
+    // gm8player: there are no menus to show, so the player closes them without choosing
+    pub fn show_menu(&mut self, args: &[Value]) -> gml::Result<Value> {
+        Ok(expect_args!(args, [any, any])?.1)
     }
 
-    pub fn show_menu_pos(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("show_menu_pos")
+    pub fn show_menu_pos(&mut self, args: &[Value]) -> gml::Result<Value> {
+        Ok(expect_args!(args, [any, any, any, any])?.3)
     }
 
     pub fn get_integer(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -7170,7 +7521,7 @@ impl Game {
 
     /// Text the player typed, in the game's encoding. A character the encoding doesn't have becomes "?", as it does
     /// when Windows hands typed text to a program like GM8 that doesn't use Unicode.
-    fn encode_typed(&self, text: &str) -> gml::String {
+    pub fn encode_typed(&self, text: &str) -> gml::String {
         if let Some(bytes) = self.encode_str_maybe(text) {
             return bytes.into_owned().into()
         }
@@ -7185,29 +7536,27 @@ impl Game {
         bytes.into()
     }
 
-    pub fn get_color(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("get_color")
+    // gm8player: nor can a colour be chosen: the box was closed without one
+    pub fn get_color(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok((-1).into())
     }
 
+    // gm8player: nor is there a box to choose a file in: it was closed without one
     pub fn get_open_filename(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("get_open_filename")
+        Ok("".into())
     }
 
     pub fn get_save_filename(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("get_save_filename")
+        Ok("".into())
     }
 
     pub fn get_directory(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("get_directory")
+        Ok("".into())
     }
 
     pub fn get_directory_alt(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("get_directory_alt")
+        Ok("".into())
     }
 
     // NB: This function is constant because numlock state is tracked.
@@ -7353,101 +7702,74 @@ impl Game {
         Ok(self.input.mouse_wheel_down().into())
     }
 
-    pub fn joystick_exists(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_exists")
-        // TODO
+    // gm8player: there's no joystick (GM8.2 took these functions out too)
+    pub fn joystick_exists(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(gml::FALSE.into())
     }
 
-    pub fn joystick_direction(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_direction")
-        // TODO
+    pub fn joystick_direction(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(101.into())
     }
 
-    pub fn joystick_name(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_name")
-        // TODO
+    pub fn joystick_name(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok("".into())
     }
 
-    pub fn joystick_axes(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_axes")
-        // TODO
+    pub fn joystick_axes(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(0.into())
     }
 
-    pub fn joystick_buttons(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_buttons")
-        // TODO
+    pub fn joystick_buttons(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(0.into())
     }
 
-    pub fn joystick_has_pov(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_has_pov")
-        // TODO
+    pub fn joystick_has_pov(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(gml::FALSE.into())
     }
 
-    pub fn joystick_check_button(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        //not_implemented("joystick_check_button")
-        // TODO
+    pub fn joystick_check_button(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any])?;
         Ok(gml::FALSE.into())
     }
 
-    pub fn joystick_xpos(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_xpos")
-        // TODO
+    pub fn joystick_xpos(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(0.into())
     }
 
-    pub fn joystick_ypos(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_ypos")
-        // TODO
+    pub fn joystick_ypos(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(0.into())
     }
 
-    pub fn joystick_zpos(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_zpos")
-        // TODO
+    pub fn joystick_zpos(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(0.into())
     }
 
-    pub fn joystick_rpos(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_rpos")
-        // TODO
+    pub fn joystick_rpos(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(0.into())
     }
 
-    pub fn joystick_upos(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_upos")
-        // TODO
+    pub fn joystick_upos(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(0.into())
     }
 
-    pub fn joystick_vpos(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_vpos")
-        // TODO
+    pub fn joystick_vpos(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok(0.into())
     }
 
-    pub fn joystick_pov(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        //not_implemented("joystick_pov")
-        // TODO
+    pub fn joystick_pov(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
         Ok((-1).into())
     }
 
@@ -7503,157 +7825,169 @@ impl Game {
                 self.input.button_release(key, true);
                 return Ok(Default::default())
             }
-            while self.input.keyboard_lastkey() == 0 {
-                datetime::sleep(std::time::Duration::from_millis(50));
+            while self.input.keyboard_lastkey() == 0 && !crate::report::replay_ran_out() {
+                if self.frame_limiter || !crate::report::replaying() {
+                    datetime::sleep(std::time::Duration::from_millis(50));
+                }
                 self.process_window_events();
             }
         }
         Ok(Default::default())
     }
 
-    pub fn mouse_wait(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("mouse_wait")
+    pub fn mouse_wait(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        if self.play_type == PlayType::Normal && crate::devtest::take_wait_key().is_none() {
+            self.input.set_mouse_lastbutton(0);
+            while self.input.mouse_lastbutton() == 0 && !crate::report::replay_ran_out() {
+                if self.frame_limiter || !crate::report::replaying() {
+                    datetime::sleep(std::time::Duration::from_millis(50));
+                }
+                self.process_window_events();
+            }
+        }
+        Ok(Default::default())
     }
 
-    pub fn mplay_init_ipx(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("mplay_init_ipx")
+    // gm8player: there's nobody to play with
+    pub fn mplay_init_ipx(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(gml::FALSE.into())
     }
 
-    pub fn mplay_init_tcpip(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("mplay_init_tcpip")
+    pub fn mplay_init_tcpip(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(gml::FALSE.into())
     }
 
-    pub fn mplay_init_modem(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("mplay_init_modem")
+    pub fn mplay_init_modem(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any])?;
+        Ok(gml::FALSE.into())
     }
 
-    pub fn mplay_init_serial(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 5
-        not_implemented("mplay_init_serial")
+    pub fn mplay_init_serial(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any, any, any])?;
+        Ok(gml::FALSE.into())
     }
 
-    pub fn mplay_connect_status(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("mplay_connect_status")
+    pub fn mplay_connect_status(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(0.into())
     }
 
-    pub fn mplay_end(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("mplay_end")
+    pub fn mplay_end(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(gml::FALSE.into())
     }
 
-    pub fn mplay_session_mode(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("mplay_session_mode")
+    pub fn mplay_session_mode(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn mplay_session_create(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("mplay_session_create")
+    pub fn mplay_session_create(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any])?;
+        Ok(gml::FALSE.into())
     }
 
-    pub fn mplay_session_find(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("mplay_session_find")
+    pub fn mplay_session_find(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(0.into())
     }
 
-    pub fn mplay_session_name(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("mplay_session_name")
+    pub fn mplay_session_name(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok("".into())
     }
 
-    pub fn mplay_session_join(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("mplay_session_join")
+    pub fn mplay_session_join(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any])?;
+        Ok(gml::FALSE.into())
     }
 
-    pub fn mplay_session_status(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("mplay_session_status")
+    pub fn mplay_session_status(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(0.into())
     }
 
-    pub fn mplay_session_end(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("mplay_session_end")
+    pub fn mplay_session_end(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(gml::FALSE.into())
     }
 
-    pub fn mplay_player_find(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("mplay_player_find")
+    pub fn mplay_player_find(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(0.into())
     }
 
-    pub fn mplay_player_name(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("mplay_player_name")
+    pub fn mplay_player_name(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok("".into())
     }
 
-    pub fn mplay_player_id(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("mplay_player_id")
+    pub fn mplay_player_id(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(0.into())
     }
 
-    pub fn mplay_data_write(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("mplay_data_write")
+    pub fn mplay_data_write(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any])?;
+        Ok(Default::default())
     }
 
-    pub fn mplay_data_read(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("mplay_data_read")
+    pub fn mplay_data_read(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(0.into())
     }
 
-    pub fn mplay_data_mode(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("mplay_data_mode")
+    pub fn mplay_data_mode(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn mplay_message_send(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("mplay_message_send")
+    pub fn mplay_message_send(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any])?;
+        Ok(Default::default())
     }
 
-    pub fn mplay_message_send_guaranteed(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("mplay_message_send_guaranteed")
+    pub fn mplay_message_send_guaranteed(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any, any])?;
+        Ok(Default::default())
     }
 
-    pub fn mplay_message_receive(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("mplay_message_receive")
+    pub fn mplay_message_receive(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(gml::FALSE.into())
     }
 
-    pub fn mplay_message_id(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("mplay_message_id")
+    pub fn mplay_message_id(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(0.into())
     }
 
-    pub fn mplay_message_value(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("mplay_message_value")
+    pub fn mplay_message_value(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(0.into())
     }
 
-    pub fn mplay_message_player(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("mplay_message_player")
+    pub fn mplay_message_player(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(0.into())
     }
 
-    pub fn mplay_message_name(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("mplay_message_name")
+    pub fn mplay_message_name(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok("".into())
     }
 
-    pub fn mplay_message_count(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("mplay_message_count")
+    pub fn mplay_message_count(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(0.into())
     }
 
-    pub fn mplay_message_clear(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("mplay_message_clear")
+    pub fn mplay_message_clear(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
     pub fn mplay_ipaddress(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -7750,6 +8084,18 @@ impl Game {
         }
     }
 
+    /// gm8player: the functions GameMaker 5 had for this. They're told the types of up to four arguments; with more,
+    /// all of them are numbers.
+    fn external_define_old(&mut self, count: usize, args: &[Value]) -> gml::Result<Value> {
+        let types = if count < 5 { count } else { 0 };
+        if args.len() != 3 + types {
+            return Err(gml::Error::WrongArgumentCount(3 + types, args.len()))
+        }
+        let mut all = vec![args[0].clone(), args[1].clone(), 0.into(), args[2 + types].clone(), (count as i32).into()];
+        all.extend((0..count).map(|i| if i < types { args[2 + i].clone() } else { 0.into() }));
+        self.external_define(&all)
+    }
+
     pub fn external_call(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
         if let Some(id) = args.get(0) {
             let id = id.round();
@@ -7758,6 +8104,13 @@ impl Game {
         } else {
             Ok(Default::default())
         }
+    }
+
+    fn external_call_old(&mut self, context: &mut Context, count: usize, args: &[Value]) -> gml::Result<Value> {
+        if args.len() != 1 + count {
+            return Err(gml::Error::WrongArgumentCount(1 + count, args.len()))
+        }
+        self.external_call(context, args)
     }
 
     pub fn external_free(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -7779,94 +8132,76 @@ impl Game {
         Ok((-1).into())
     }
 
-    pub fn external_define0(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("external_define0")
+    pub fn external_define0(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.external_define_old(0, args)
     }
 
-    pub fn external_call0(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("external_call0")
+    pub fn external_call0(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        self.external_call_old(context, 0, args)
     }
 
-    pub fn external_define1(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("external_define1")
+    pub fn external_define1(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.external_define_old(1, args)
     }
 
-    pub fn external_call1(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("external_call1")
+    pub fn external_call1(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        self.external_call_old(context, 1, args)
     }
 
-    pub fn external_define2(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 5
-        not_implemented("external_define2")
+    pub fn external_define2(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.external_define_old(2, args)
     }
 
-    pub fn external_call2(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("external_call2")
+    pub fn external_call2(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        self.external_call_old(context, 2, args)
     }
 
-    pub fn external_define3(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 6
-        not_implemented("external_define3")
+    pub fn external_define3(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.external_define_old(3, args)
     }
 
-    pub fn external_call3(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("external_call3")
+    pub fn external_call3(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        self.external_call_old(context, 3, args)
     }
 
-    pub fn external_define4(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 7
-        not_implemented("external_define4")
+    pub fn external_define4(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.external_define_old(4, args)
     }
 
-    pub fn external_call4(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 5
-        not_implemented("external_call4")
+    pub fn external_call4(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        self.external_call_old(context, 4, args)
     }
 
-    pub fn external_define5(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("external_define5")
+    pub fn external_define5(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.external_define_old(5, args)
     }
 
-    pub fn external_call5(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 6
-        not_implemented("external_call5")
+    pub fn external_call5(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        self.external_call_old(context, 5, args)
     }
 
-    pub fn external_define6(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("external_define6")
+    pub fn external_define6(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.external_define_old(6, args)
     }
 
-    pub fn external_call6(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 7
-        not_implemented("external_call6")
+    pub fn external_call6(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        self.external_call_old(context, 6, args)
     }
 
-    pub fn external_define7(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("external_define7")
+    pub fn external_define7(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.external_define_old(7, args)
     }
 
-    pub fn external_call7(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 8
-        not_implemented("external_call7")
+    pub fn external_call7(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        self.external_call_old(context, 7, args)
     }
 
-    pub fn external_define8(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 3
-        not_implemented("external_define8")
+    pub fn external_define8(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.external_define_old(8, args)
     }
 
-    pub fn external_call8(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 9
-        not_implemented("external_call8")
+    pub fn external_call8(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
+        self.external_call_old(context, 8, args)
     }
 
     pub fn execute_string(&mut self, context: &mut Context, args: &[Value]) -> gml::Result<Value> {
@@ -7878,11 +8213,9 @@ impl Game {
                         *dest = src.clone();
                     }
                     // Note: GM8 does not update the argument_count here to (args.len() - 1) as it should
-                    let mut new_context = Context::copy_with_args(context, new_args, context.argument_count);
-                    self.execute(&instrs, &mut new_context)?;
-                    Ok(new_context.return_value)
+                    self.execute_with_arguments(&instrs, context, new_args, self.arguments.count)
                 },
-                Err(e) => Err(gml::Error::FunctionError("execute_string".into(), e.message)),
+                Err(e) => self.goes_on_after(gml::Error::FunctionError("execute_string".into(), e.message)),
             }
         } else {
             // eg execute_string(42) - does nothing, returns 0
@@ -7896,7 +8229,7 @@ impl Game {
             for (src, dest) in args.iter().zip(new_args.iter_mut()) {
                 *dest = src.clone();
             }
-            match std::fs::read(self.decode_str(path.as_ref()).as_ref()) {
+            match std::fs::read(file::to_path(&self.decode_str(path.as_ref())).as_ref()) {
                 Ok(code) => {
                     new_args[0] = code.into();
                     self.execute_string(context, &new_args)
@@ -7913,7 +8246,7 @@ impl Game {
         Ok({
             #[cfg(target_os = "windows")]
             {
-                self.window.hwnd() as u64 as f64
+                if crate::report::from_elsewhere() { 1.0 } else { self.window.hwnd() as u64 as f64 }
             }
             #[cfg(all(unix, not(target_os = "android")))]
             {
@@ -8066,7 +8399,7 @@ impl Game {
         let (identifier, index, value) = expect_args!(args, [bytes, int, any])?;
         let index = index as u32;
         if let Some(var) = mappings::get_instance_variable_by_name(identifier.as_ref()) {
-            self.set_instance_var(context.this, var, index, value, context)?;
+            self.set_instance_var(context.this, var, index, value)?;
         } else {
             let mut fields = self.room.instance_list.get(context.this).fields.borrow_mut();
             let field_id = self.compiler.get_field_id(identifier.as_ref());
@@ -8084,19 +8417,20 @@ impl Game {
         self.variable_local_array_set(context, &[identifier, ((index1 * 32000) + index2).into(), value])
     }
 
-    pub fn clipboard_has_text(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("clipboard_has_text")
+    // gm8player: games have a clipboard of their own, as the player's might hold anything
+    pub fn clipboard_has_text(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(self.gm82.clipboard.is_some().into())
     }
 
-    pub fn clipboard_set_text(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("clipboard_set_text")
+    pub fn clipboard_set_text(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.gm82.clipboard = Some(expect_args!(args, [bytes])?);
+        Ok(Default::default())
     }
 
-    pub fn clipboard_get_text(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("clipboard_get_text")
+    pub fn clipboard_get_text(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(self.gm82.clipboard.clone().map_or("".into(), Value::Str))
     }
 
     pub fn date_current_datetime(&self, args: &[Value]) -> gml::Result<Value> {
@@ -8146,14 +8480,14 @@ impl Game {
         Ok((((0..24).contains(&h) && (0..60).contains(&m) && (0..60).contains(&s)) || (h, m, s) == (24, 0, 0)).into())
     }
 
-    pub fn date_inc_year(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("date_inc_year")
+    pub fn date_inc_year(args: &[Value]) -> gml::Result<Value> {
+        let (datetime, amount) = expect_args!(args, [real, int])?;
+        Ok(datetime::add_months(datetime, amount.saturating_mul(12)).into())
     }
 
-    pub fn date_inc_month(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("date_inc_month")
+    pub fn date_inc_month(args: &[Value]) -> gml::Result<Value> {
+        let (datetime, amount) = expect_args!(args, [real, int])?;
+        Ok(datetime::add_months(datetime, amount).into())
     }
 
     pub fn date_inc_week(args: &[Value]) -> gml::Result<Value> {
@@ -8245,99 +8579,105 @@ impl Game {
         Ok(DateTime::from(datetime).second_of_year().into())
     }
 
-    pub fn date_year_span(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("date_year_span")
+    // gm8player: how far apart two times are, counted as Delphi's DateUtils does
+    pub fn date_year_span(args: &[Value]) -> gml::Result<Value> {
+        let days = datetime::days_apart(expect_args!(args, [real, real])?);
+        Ok((days / 365.25).into())
     }
 
-    pub fn date_month_span(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("date_month_span")
+    pub fn date_month_span(args: &[Value]) -> gml::Result<Value> {
+        let days = datetime::days_apart(expect_args!(args, [real, real])?);
+        Ok((days / 30.4375).into())
     }
 
-    pub fn date_week_span(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("date_week_span")
+    pub fn date_week_span(args: &[Value]) -> gml::Result<Value> {
+        let days = datetime::days_apart(expect_args!(args, [real, real])?);
+        Ok((days / 7.0).into())
     }
 
-    pub fn date_day_span(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("date_day_span")
+    pub fn date_day_span(args: &[Value]) -> gml::Result<Value> {
+        let days = datetime::days_apart(expect_args!(args, [real, real])?);
+        Ok((days).into())
     }
 
-    pub fn date_hour_span(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("date_hour_span")
+    pub fn date_hour_span(args: &[Value]) -> gml::Result<Value> {
+        let days = datetime::days_apart(expect_args!(args, [real, real])?);
+        Ok((days * 24.0).into())
     }
 
-    pub fn date_minute_span(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("date_minute_span")
+    pub fn date_minute_span(args: &[Value]) -> gml::Result<Value> {
+        let days = datetime::days_apart(expect_args!(args, [real, real])?);
+        Ok((days * 1440.0).into())
     }
 
-    pub fn date_second_span(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("date_second_span")
+    pub fn date_second_span(args: &[Value]) -> gml::Result<Value> {
+        let days = datetime::days_apart(expect_args!(args, [real, real])?);
+        Ok((days * 86400.0).into())
     }
 
-    pub fn date_compare_datetime(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("date_compare_datetime")
+    pub fn date_compare_datetime(args: &[Value]) -> gml::Result<Value> {
+        let (first, second) = expect_args!(args, [real, real])?;
+        Ok(datetime::compare(first.into(), second.into()).into())
     }
 
-    pub fn date_compare_date(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("date_compare_date")
+    pub fn date_compare_date(args: &[Value]) -> gml::Result<Value> {
+        let (first, second) = expect_args!(args, [real, real])?;
+        Ok(datetime::compare(first.into_inner().trunc(), second.into_inner().trunc()).into())
     }
 
-    pub fn date_compare_time(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("date_compare_time")
+    pub fn date_compare_time(args: &[Value]) -> gml::Result<Value> {
+        let (first, second) = expect_args!(args, [real, real])?;
+        Ok(datetime::compare(first.into_inner().fract(), second.into_inner().fract()).into())
     }
 
-    pub fn date_date_of(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("date_date_of")
+    pub fn date_date_of(args: &[Value]) -> gml::Result<Value> {
+        Ok(expect_args!(args, [real])?.trunc().into())
     }
 
-    pub fn date_time_of(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("date_time_of")
+    pub fn date_time_of(args: &[Value]) -> gml::Result<Value> {
+        Ok(expect_args!(args, [real])?.fract().into())
     }
 
-    pub fn date_datetime_string(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("date_datetime_string")
+    // gm8player: written as Windows does in the system's language
+    pub fn date_datetime_string(&self, args: &[Value]) -> gml::Result<Value> {
+        let datetime = expect_args!(args, [real])?;
+        let time = if datetime.fract() == 0.into() { "".into() } else { format!(" {}", self.time_text(datetime)) };
+        Ok(format!("{}{}", self.date_text(datetime), time).into())
     }
 
-    pub fn date_date_string(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("date_date_string")
+    fn date_text(&self, datetime: Real) -> String {
+        DateTime::from(datetime).date_text(crate::gm82::core::language())
     }
 
-    pub fn date_time_string(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("date_time_string")
+    fn time_text(&self, datetime: Real) -> String {
+        DateTime::from(datetime).time_text(crate::gm82::core::language())
     }
 
-    pub fn date_days_in_month(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("date_days_in_month")
+    pub fn date_date_string(&self, args: &[Value]) -> gml::Result<Value> {
+        Ok(self.date_text(expect_args!(args, [real])?).into())
     }
 
-    pub fn date_days_in_year(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("date_days_in_year")
+    pub fn date_time_string(&self, args: &[Value]) -> gml::Result<Value> {
+        Ok(self.time_text(expect_args!(args, [real])?).into())
     }
 
-    pub fn date_leap_year(_args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("date_leap_year")
+    pub fn date_days_in_month(args: &[Value]) -> gml::Result<Value> {
+        let date = DateTime::from(expect_args!(args, [real])?);
+        Ok(datetime::days_in_month(date.year(), date.month() as i32).into())
     }
 
-    pub fn date_is_today(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("date_is_today")
+    pub fn date_days_in_year(args: &[Value]) -> gml::Result<Value> {
+        let year = DateTime::from(expect_args!(args, [real])?).year();
+        Ok((if time::util::is_leap_year(year) { 366 } else { 365 }).into())
+    }
+
+    pub fn date_leap_year(args: &[Value]) -> gml::Result<Value> {
+        Ok(time::util::is_leap_year(DateTime::from(expect_args!(args, [real])?).year()).into())
+    }
+
+    pub fn date_is_today(&self, args: &[Value]) -> gml::Result<Value> {
+        let datetime = expect_args!(args, [real])?;
+        Ok((datetime.trunc() == Real::from(self.clock.measure().date())).into())
     }
 
     pub fn sprite_exists(&self, args: &[Value]) -> gml::Result<Value> {
@@ -8495,8 +8835,9 @@ impl Game {
         // but we need the pixel data to make the colliders
         let x = x.max(0);
         let y = y.max(0);
-        let width = width.min(self.unscaled_width as i32 - x);
-        let height = height.min(self.unscaled_height as i32 - y);
+        let (whole_width, whole_height) = self.back_buffer_size();
+        let width = width.min(whole_width as i32 - x);
+        let height = height.min(whole_height as i32 - y);
         self.renderer.flush_queue();
         let rgba = self.renderer.get_pixels(x, y, width, height);
         let mut image = RgbaImage::from_vec(width as _, height as _, rgba.into_vec()).unwrap();
@@ -8535,12 +8876,13 @@ impl Game {
     pub fn sprite_add_from_screen(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (sprite_id, x, y, width, height, removeback, smooth) =
             expect_args!(args, [int, int, int, int, int, bool, bool])?;
+        let (whole_width, whole_height) = self.back_buffer_size();
         if let Some(sprite) = self.assets.sprites.get_asset_mut(sprite_id) {
             // get image
             let x = x.max(0);
             let y = y.max(0);
-            let width = width.min(self.unscaled_width as i32 - x);
-            let height = height.min(self.unscaled_height as i32 - y);
+            let width = width.min(whole_width as i32 - x);
+            let height = height.min(whole_height as i32 - y);
             self.renderer.flush_queue();
             let rgba = self.renderer.get_pixels(x, y, width, height);
             let mut image = RgbaImage::from_vec(width as _, height as _, rgba.into_vec()).unwrap();
@@ -8803,14 +9145,86 @@ impl Game {
         }
     }
 
-    pub fn sprite_add_sprite(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("sprite_add_sprite")
+    pub fn sprite_add_sprite(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let fname = expect_args!(args, [bytes])?;
+        let sprite_id = self.assets.sprites.len();
+        match self.load_sprite_file(fname, format!("__newsprite{}", sprite_id).into()) {
+            Some(sprite) => {
+                self.assets.sprites.push(Some(sprite));
+                Ok(sprite_id.into())
+            },
+            None => Ok((-1).into()),
+        }
     }
 
-    pub fn sprite_replace_sprite(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("sprite_replace_sprite")
+    /// gm8player: reads a .gmspr file. If that fails, it's only logged.
+    fn load_sprite_file(&mut self, fname: gml::String, name: gml::String) -> Option<Box<asset::Sprite>> {
+        let fname = self.decode_str(fname.as_ref()).into_owned();
+        let loaded = std::fs::read(file::to_path(&fname).as_ref()).and_then(|f| resource_files::read_sprite(&f));
+        let file = match loaded {
+            Ok(file) => file,
+            Err(e) => {
+                eprintln!("Warning: loading the sprite {} failed: {}", fname, e);
+                return None
+            },
+        };
+        let (width, height) = file.frames[0].dimensions();
+        let colliders = asset::sprite::make_colliders_shaped(
+            &file.frames,
+            file.alpha_tolerance,
+            file.separate_masks,
+            file.bounding_box,
+            file.shape,
+        );
+        let (origin_x, origin_y) = file.origin;
+        let mut frames = Vec::with_capacity(file.frames.len());
+        for frame in file.frames {
+            let pixels = frame.into_raw().into_boxed_slice();
+            match self.renderer.upload_sprite(pixels, width as _, height as _, origin_x, origin_y) {
+                Ok(atlas_ref) => frames.push(asset::sprite::Frame { width, height, atlas_ref }),
+                Err(e) => {
+                    eprintln!("Warning: the sprite {} doesn't fit on the graphics card: {}", fname, e);
+                    frames.iter().for_each(|frame| self.renderer.delete_sprite(frame.atlas_ref));
+                    return None
+                },
+            }
+        }
+        Some(Box::new(asset::Sprite {
+            name,
+            frames,
+            width,
+            height,
+            origin_x,
+            origin_y,
+            per_frame_colliders: file.separate_masks,
+            bbox_left: colliders.iter().map(|c| c.bbox_left).min().unwrap_or(0),
+            bbox_right: colliders.iter().map(|c| c.bbox_right).max().unwrap_or(0),
+            bbox_top: colliders.iter().map(|c| c.bbox_top).min().unwrap_or(0),
+            bbox_bottom: colliders.iter().map(|c| c.bbox_bottom).max().unwrap_or(0),
+            colliders,
+        }))
+    }
+
+    pub fn sprite_replace_sprite(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (sprite_id, fname) = expect_args!(args, [int, bytes])?;
+        let name = match self.assets.sprites.get_asset(sprite_id) {
+            Some(sprite) => sprite.name.clone(),
+            None => {
+                return Err(gml::Error::FunctionError(
+                    "sprite_replace_sprite".into(),
+                    "Trying to replace non-existing sprite.".into(),
+                ))
+            },
+        };
+        match self.load_sprite_file(fname, name) {
+            Some(sprite) => {
+                if let Some(old) = self.assets.sprites[sprite_id as usize].replace(sprite) {
+                    old.frames.iter().for_each(|frame| self.renderer.delete_sprite(frame.atlas_ref));
+                }
+                Ok(gml::TRUE.into())
+            },
+            None => Ok(gml::FALSE.into()),
+        }
     }
 
     pub fn sprite_delete(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -8826,9 +9240,17 @@ impl Game {
         Ok(Default::default())
     }
 
-    pub fn sprite_duplicate(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("sprite_duplicate")
+    pub fn sprite_duplicate(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let id = expect_args!(args, [int])?;
+        let mut sprite = match self.assets.sprites.get_asset(id) {
+            Some(sprite) => sprite.clone(),
+            None => return Ok((-1).into()),
+        };
+        sprite.frames = self.copy_frames("sprite_duplicate", &sprite)?;
+        let new_id = self.assets.sprites.len();
+        sprite.name = format!("__newsprite{}", new_id).into();
+        self.assets.sprites.push(Some(sprite));
+        Ok(new_id.into())
     }
 
     pub fn sprite_assign(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -8877,9 +9299,53 @@ impl Game {
         }
     }
 
-    pub fn sprite_merge(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("sprite_merge")
+    /// gm8player: copies of a sprite's images
+    fn copy_frames(&mut self, function: &str, sprite: &asset::Sprite) -> gml::Result<Vec<asset::sprite::Frame>> {
+        let copy = |frame: &asset::sprite::Frame| {
+            let atlas_ref = self.renderer.duplicate_sprite(frame.atlas_ref);
+            Ok(asset::sprite::Frame {
+                atlas_ref: atlas_ref.map_err(|e| gml::Error::FunctionError(function.into(), e.into()))?,
+                width: frame.width,
+                height: frame.height,
+            })
+        };
+        sprite.frames.iter().map(copy).collect()
+    }
+
+    pub fn sprite_merge(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (dst_id, src_id) = expect_args!(args, [int, int])?;
+        let error = |text: &str| Err(gml::Error::FunctionError("sprite_merge".into(), text.into()));
+        let Some(src) = self.assets.sprites.get_asset(src_id).cloned() else {
+            return error("Source sprite does not exist")
+        };
+        let Some(mut dst) = self.assets.sprites.get_asset(dst_id).cloned() else {
+            return error("Destination sprite does not exist")
+        };
+        let image = |renderer: &Renderer, frame: &asset::sprite::Frame| {
+            RgbaImage::from_vec(frame.width, frame.height, renderer.dump_sprite(frame.atlas_ref).into_vec()).unwrap()
+        };
+        let mut images: Vec<_> = dst.frames.iter().map(|frame| image(&self.renderer, frame)).collect();
+        for frame in &src.frames {
+            let mut added = image(&self.renderer, frame);
+            asset::sprite::scale(&mut added, dst.width, dst.height);
+            let (width, height) = (dst.width as i32, dst.height as i32);
+            let pixels = added.clone().into_raw().into_boxed_slice();
+            let atlas_ref = self
+                .renderer
+                .upload_sprite(pixels, width, height, dst.origin_x, dst.origin_y)
+                .map_err(|e| gml::Error::FunctionError("sprite_merge".into(), e.into()))?;
+            dst.frames.push(asset::sprite::Frame { width: dst.width, height: dst.height, atlas_ref });
+            images.push(added);
+        }
+        if !images.is_empty() {
+            dst.colliders = asset::sprite::make_colliders_precise(&images, 0, dst.per_frame_colliders);
+            dst.bbox_left = dst.colliders.iter().map(|c| c.bbox_left).min().unwrap_or(0);
+            dst.bbox_top = dst.colliders.iter().map(|c| c.bbox_top).min().unwrap_or(0);
+            dst.bbox_right = dst.colliders.iter().map(|c| c.bbox_right).max().unwrap_or(0);
+            dst.bbox_bottom = dst.colliders.iter().map(|c| c.bbox_bottom).max().unwrap_or(0);
+        }
+        self.assets.sprites[dst_id as usize] = Some(dst);
+        Ok(Default::default())
     }
 
     pub fn sprite_save(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -8901,9 +9367,21 @@ impl Game {
         Ok(Default::default())
     }
 
-    pub fn sprite_save_strip(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("sprite_save_strip")
+    pub fn sprite_save_strip(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (sprite_id, fname) = expect_args!(args, [int, bytes])?;
+        let fname = self.decode_str(fname.as_ref());
+        if let Some(sprite) = self.assets.sprites.get_asset(sprite_id).filter(|sprite| !sprite.frames.is_empty()) {
+            let mut strip = RgbaImage::new(sprite.width * sprite.frames.len() as u32, sprite.height);
+            for (i, frame) in sprite.frames.iter().enumerate() {
+                let pixels = self.renderer.dump_sprite(frame.atlas_ref).into_vec();
+                let image = RgbaImage::from_vec(frame.width, frame.height, pixels).unwrap();
+                image::imageops::replace(&mut strip, &image, (i as u32 * sprite.width).into(), 0);
+            }
+            if let Err(e) = file::save_image(file::to_path(&fname).as_ref(), strip) {
+                return Err(gml::Error::FunctionError("sprite_save_strip".into(), e.to_string()))
+            }
+        }
+        Ok(Default::default())
     }
 
     pub fn sprite_collision_mask(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -9049,8 +9527,9 @@ impl Game {
         let (x, y, width, height, removeback, smooth) = expect_args!(args, [int, int, int, int, bool, bool])?;
         let x = x.max(0);
         let y = y.max(0);
-        let width = width.min(self.unscaled_width as i32 - x);
-        let height = height.min(self.unscaled_height as i32 - y);
+        let (whole_width, whole_height) = self.back_buffer_size();
+        let width = width.min(whole_width as i32 - x);
+        let height = height.min(whole_height as i32 - y);
         self.renderer.flush_queue();
         let rgba = self.renderer.get_pixels(x, y, width, height);
         let mut image = RgbaImage::from_vec(width as _, height as _, rgba.into_vec()).unwrap();
@@ -9119,9 +9598,43 @@ impl Game {
         Ok(background_id.into())
     }
 
-    pub fn background_create_gradient(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 5
-        not_implemented("background_create_gradient")
+    pub fn background_create_gradient(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (width, height, colour1, colour2, kind) = expect_args!(args, [int, int, int, int, int])?;
+        if width < 1 || height < 1 {
+            return Ok((-1).into())
+        }
+        // How far a pixel is between the two ends, 0 to 1
+        let along = |at: u32, size: i32| if size > 1 { f64::from(at) / f64::from(size - 1) } else { 0.0 };
+        let image = RgbaImage::from_fn(width as u32, height as u32, |x, y| {
+            let (x, y) = (along(x, width), along(y, height));
+            // ...and from the middle, 0 to 1
+            let (across, down) = ((x * 2.0 - 1.0).abs(), (y * 2.0 - 1.0).abs());
+            let far = match kind {
+                1 => y,
+                2 => across.max(down),
+                3 => across.hypot(down).min(1.0),
+                4 => across,
+                5 => down,
+                _ => x,
+            };
+            let mix = |shift: i32| {
+                let (a, b) = (f64::from(colour1 >> shift & 255), f64::from(colour2 >> shift & 255));
+                (a + (b - a) * far).round() as u8
+            };
+            image::Rgba([mix(0), mix(8), mix(16), 255])
+        });
+        let background_id = self.assets.backgrounds.len();
+        self.assets.backgrounds.push(Some(Box::new(asset::Background {
+            name: format!("__newbackground{}", background_id).into(),
+            width: width as _,
+            height: height as _,
+            atlas_ref: Some(
+                self.renderer
+                    .upload_sprite(image.into_raw().into_boxed_slice(), width, height, 0, 0)
+                    .map_err(|e| gml::Error::FunctionError("background_create_gradient".into(), e.into()))?,
+            ),
+        })));
+        Ok(background_id.into())
     }
 
     pub fn background_add(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -9184,14 +9697,60 @@ impl Game {
         }
     }
 
-    pub fn background_add_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("background_add_background")
+    pub fn background_add_background(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let fname = expect_args!(args, [bytes])?;
+        let background_id = self.assets.backgrounds.len();
+        match self.load_background_file(fname, format!("__newbackground{}", background_id).into()) {
+            Some(background) => {
+                self.assets.backgrounds.push(Some(background));
+                Ok(background_id.into())
+            },
+            None => Ok((-1).into()),
+        }
     }
 
-    pub fn background_replace_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("background_replace_background")
+    /// gm8player: reads a .gmbck file. If that fails, it's only logged.
+    fn load_background_file(&mut self, fname: gml::String, name: gml::String) -> Option<Box<asset::Background>> {
+        let fname = self.decode_str(fname.as_ref()).into_owned();
+        let loaded = std::fs::read(file::to_path(&fname).as_ref()).and_then(|f| resource_files::read_background(&f));
+        let image = match loaded {
+            Ok(image) => image,
+            Err(e) => {
+                eprintln!("Warning: loading the background {} failed: {}", fname, e);
+                return None
+            },
+        };
+        let (width, height) = image.dimensions();
+        match self.renderer.upload_sprite(image.into_raw().into_boxed_slice(), width as _, height as _, 0, 0) {
+            Ok(atlas_ref) => Some(Box::new(asset::Background { name, width, height, atlas_ref: Some(atlas_ref) })),
+            Err(e) => {
+                eprintln!("Warning: the background {} doesn't fit on the graphics card: {}", fname, e);
+                None
+            },
+        }
+    }
+
+    pub fn background_replace_background(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (background_id, fname) = expect_args!(args, [int, bytes])?;
+        let name = match self.assets.backgrounds.get_asset(background_id) {
+            Some(background) => background.name.clone(),
+            None => {
+                return Err(gml::Error::FunctionError(
+                    "background_replace_background".into(),
+                    "Trying to replace non-existing background.".into(),
+                ))
+            },
+        };
+        match self.load_background_file(fname, name) {
+            Some(background) => {
+                let old = self.assets.backgrounds[background_id as usize].replace(background);
+                if let Some(atlas_ref) = old.and_then(|old| old.atlas_ref) {
+                    self.renderer.delete_sprite(atlas_ref);
+                }
+                Ok(gml::TRUE.into())
+            },
+            None => Ok(gml::FALSE.into()),
+        }
     }
 
     pub fn background_delete(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -9323,14 +9882,14 @@ impl Game {
 
     pub fn sound_add(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (fname, kind, preload) = expect_args!(args, [bytes, int, bool])?;
-        let fname = self.decode_str(fname.as_ref());
-        let path_buf = std::path::PathBuf::from(fname.as_ref());
+        let path_buf = std::path::PathBuf::from(file::to_path(&self.decode_str(fname.as_ref())).as_ref());
         let data = match std::fs::read(&path_buf) {
             Ok(b) => b.into_boxed_slice(),
             Err(_) => return Ok((-1).into()),
         };
         let sound_id = self.assets.sounds.len() as i32;
-        let handle = match path_buf.extension().and_then(std::ffi::OsStr::to_str) {
+        let extension = path_buf.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase());
+        let handle = match extension.as_deref() {
             Some("mp3") => match self.audio.add_mp3(data, sound_id as i32) {
                 Some(x) => asset::sound::FileType::Mp3(x),
                 None => return Ok((-1).into()),
@@ -9352,19 +9911,19 @@ impl Game {
 
     pub fn sound_replace(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (sound_id, fname, kind, preload) = expect_args!(args, [int, bytes, int, bool])?;
-        let fname = self.decode_str(fname.as_ref());
+        let path_buf = std::path::PathBuf::from(file::to_path(&self.decode_str(fname.as_ref())).as_ref());
         if let Some(sound) = self.assets.sounds.get_asset_mut(sound_id) {
             self.audio.stop_sound(sound_id);
             sound.gml_kind = kind.into();
             sound.gml_preload = f64::from(u8::from(preload)).into();
 
             if matches!(sound.handle, asset::sound::FileType::None) {
-                let path_buf = std::path::PathBuf::from(fname.as_ref());
                 let data = match std::fs::read(&path_buf) {
                     Ok(b) => b.into_boxed_slice(),
                     Err(_) => return Ok(0.into()),
                 };
-                sound.handle = match path_buf.extension().and_then(std::ffi::OsStr::to_str) {
+                let extension = path_buf.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase());
+                sound.handle = match extension.as_deref() {
                     Some("mp3") => match self.audio.add_mp3(data, sound_id as i32) {
                         Some(x) => asset::sound::FileType::Mp3(x),
                         None => return Ok(0.into()),
@@ -9403,6 +9962,61 @@ impl Game {
         Ok(self.assets.fonts.get_asset(font).is_some().into())
     }
 
+    /// gm8player: Windows' fonts aren't there, so the letters are the default font's in the size asked for
+    fn system_font(
+        &mut self,
+        function: &str,
+        name: gml::String,
+        (sys_name, size, bold, italic, first, last): (gml::String, i32, bool, bool, i32, i32),
+    ) -> gml::Result<Box<asset::Font>> {
+        let size = size.clamp(1, 200) as u32;
+        let (first, last) = (first.clamp(0, 255) as u8, last.clamp(0, 255) as u8);
+        let ratio = f64::from(size) / f64::from(self.default_font.size);
+        let scaled = |pixels: i32| (f64::from(pixels) * ratio).round() as i32;
+        let mut chars = Vec::new();
+        for c in first..=last.max(first) {
+            // Letters that the default font doesn't have are as wide as a space
+            let known = (self.default_font.first..=self.default_font.last).contains(&c);
+            let Some(letter) = self.default_font.get_char(if known { c } else { b' ' }) else { continue };
+            let (width, height) = self.renderer.sprite_size(letter.atlas_ref);
+            let pixels = self.renderer.dump_sprite(letter.atlas_ref).into_vec();
+            let extra = u32::from(bold);
+            let (new_width, new_height) = (scaled(width).max(1) as u32, scaled(height).max(1) as u32);
+            let mut image = RgbaImage::from_pixel(new_width + extra, new_height, image::Rgba([255, 255, 255, 0]));
+            if let Some(letter) = RgbaImage::from_vec(width as u32, height as u32, pixels) {
+                let filter = image::imageops::FilterType::Triangle;
+                let letter = image::imageops::resize(&letter, new_width, new_height, filter);
+                for (x, y, pixel) in letter.enumerate_pixels() {
+                    // Bold letters are drawn twice, one pixel apart
+                    for x in x..=x + extra {
+                        let alpha = &mut image.get_pixel_mut(x, y)[3];
+                        *alpha = pixel[3].max(*alpha);
+                    }
+                }
+            }
+            let (width, height) = (image.width() as i32, image.height() as i32);
+            let atlas_ref = self
+                .renderer
+                .upload_sprite(image.into_raw().into_boxed_slice(), width, height, 0, 0)
+                .map_err(|e| gml::Error::FunctionError(function.into(), e.into()))?;
+            let offset = scaled(letter.offset) + extra as i32;
+            chars.push(asset::font::Character { offset, distance: scaled(letter.distance), atlas_ref });
+        }
+        Ok(Box::new(asset::Font {
+            name,
+            sys_name,
+            charset: 1,
+            size,
+            bold,
+            italic,
+            first,
+            last: last.max(first),
+            tallest_char_height: scaled(self.default_font.tallest_char_height as i32).max(1) as u32,
+            chars: chars.into_boxed_slice(),
+            own_graphics: true,
+        }))
+    }
+
     pub fn font_get_name(&self, args: &[Value]) -> gml::Result<Value> {
         let asset_id = expect_args!(args, [int])?;
         Ok(self.assets.fonts.get_asset(asset_id).map(|x| x.name.clone().into()).unwrap_or("<undefined>".into()))
@@ -9438,20 +10052,32 @@ impl Game {
         Ok(self.assets.fonts.get_asset(id).map(|x| x.last.into()).unwrap_or((-1).into()))
     }
 
-    pub fn font_add(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 6
-        not_implemented("font_add")
+    pub fn font_add(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let settings = expect_args!(args, [bytes, int, bool, bool, int, int])?;
+        let font_id = self.assets.fonts.len();
+        let font = self.system_font("font_add", format!("__newfont{}", font_id).into(), settings)?;
+        self.assets.fonts.push(Some(font));
+        Ok(font_id.into())
     }
 
-    pub fn font_replace(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 7
-        not_implemented("font_replace")
+    pub fn font_replace(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (id, sys_name, size, bold, italic, first, last) =
+            expect_args!(args, [int, bytes, int, bool, bool, int, int])?;
+        let Some(name) = self.assets.fonts.get_asset(id).map(|font| font.name.clone()) else {
+            let text = "Trying to replace non-existing font.".into();
+            return Err(gml::Error::FunctionError("font_replace".into(), text))
+        };
+        let font = self.system_font("font_replace", name, (sys_name, size, bold, italic, first, last))?;
+        if let Some(old) = self.assets.fonts[id as usize].replace(font).filter(|old| old.own_graphics) {
+            old.chars.iter().for_each(|letter| self.renderer.delete_sprite(letter.atlas_ref));
+        }
+        Ok(gml::TRUE.into())
     }
 
     pub fn font_add_sprite(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (sprite_id, first, prop, sep) = expect_args!(args, [int, int, bool, int])?;
         if let Some(sprite) = self.assets.sprites.get_asset(sprite_id) {
-            let chars = asset::font::create_chars_from_sprite(sprite, prop, sep, &self.renderer);
+            let chars = self.create_sprite_font(sprite_id, sprite, prop, sep);
             let font_id = self.assets.fonts.len();
             let first = first.clamp(0, 255) as _;
             let last = (first as usize + chars.len() - 1).min(255) as _;
@@ -9502,6 +10128,28 @@ impl Game {
         }
     }
 
+    /// gm8player: the characters of a font made from a sprite. In GameMaker: Studio, a proportional font's go by how
+    /// the sprite's frames were trimmed, and `sep` pixels are left between them.
+    fn create_sprite_font(
+        &self,
+        sprite_id: i32,
+        sprite: &asset::Sprite,
+        prop: bool,
+        sep: i32,
+    ) -> Box<[asset::font::Character]> {
+        let mut chars = asset::font::create_chars_from_sprite(sprite, prop, sep, &self.renderer);
+        if prop && self.gms.is_some() {
+            let edges = crate::gms::kernel::glyph_edges(self, sprite_id);
+            for (i, c) in chars.iter_mut().enumerate() {
+                let (left, width) =
+                    edges.as_ref().and_then(|e| e.get(i).copied()).unwrap_or((0, sprite.width as i32));
+                c.offset = width + sep;
+                c.distance = -left;
+            }
+        }
+        chars
+    }
+
     pub fn font_delete(&mut self, args: &[Value]) -> gml::Result<Value> {
         let font_id = expect_args!(args, [int])?;
         if let Some(font) = self.assets.fonts.get_asset(font_id) {
@@ -9542,9 +10190,7 @@ impl Game {
                 for (src, dest) in args[1..].iter().zip(new_args.iter_mut()) {
                     *dest = src.clone();
                 }
-                let mut new_context = Context::copy_with_args(context, new_args, args.len() - 1);
-                self.execute(&instructions, &mut new_context)?;
-                Ok(new_context.return_value)
+                self.execute_with_arguments(&instructions, context, new_args, args.len() - 1)
             } else {
                 Err(gml::Error::NonexistentAsset(asset::Type::Script, script_id))
             }
@@ -9705,7 +10351,7 @@ impl Game {
             control_nodes: Default::default(),
             length: Default::default(),
             curve: false,
-            closed: false,
+            closed: self.gms.is_some(), // gm8player: a new path is closed in GameMaker: Studio
             precision: 4,
             start: Default::default(),
             end: Default::default(),
@@ -9745,9 +10391,14 @@ impl Game {
         }
     }
 
-    pub fn path_append(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("path_append")
+    pub fn path_append(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (path_id, other) = expect_args!(args, [int, int])?;
+        let points = self.assets.paths.get_asset(other).map(|path| path.points.clone());
+        if let (Some(path), Some(points)) = (self.assets.paths.get_asset_mut(path_id), points) {
+            path.points.extend(points);
+            path.update();
+        }
+        Ok(Default::default())
     }
 
     pub fn path_delete(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -9769,9 +10420,14 @@ impl Game {
         Ok(Default::default())
     }
 
-    pub fn path_insert_point(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 5
-        not_implemented("path_insert_point")
+    pub fn path_insert_point(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (path_id, n, x, y, speed) = expect_args!(args, [int, int, real, real, real])?;
+        if let Some(path) = self.assets.paths.get_asset_mut(path_id) {
+            let at = (n.max(0) as usize).min(path.points.len());
+            path.points.insert(at, asset::path::Point { x, y, speed });
+            path.update();
+        }
+        Ok(Default::default())
     }
 
     pub fn path_change_point(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -9789,14 +10445,24 @@ impl Game {
         Ok(Default::default())
     }
 
-    pub fn path_delete_point(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("path_delete_point")
+    pub fn path_delete_point(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (path_id, n) = expect_args!(args, [int, int])?;
+        if let Some(path) = self.assets.paths.get_asset_mut(path_id) {
+            if n >= 0 && (n as usize) < path.points.len() {
+                path.points.remove(n as usize);
+                path.update();
+            }
+        }
+        Ok(Default::default())
     }
 
-    pub fn path_clear_points(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("path_clear_points")
+    pub fn path_clear_points(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let path_id = expect_args!(args, [int])?;
+        if let Some(path) = self.assets.paths.get_asset_mut(path_id) {
+            path.points.clear();
+            path.update();
+        }
+        Ok(Default::default())
     }
 
     pub fn path_reverse(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -9838,6 +10504,19 @@ impl Game {
         let cos = angle.to_radians().cos().into_inner();
         if let Some(path) = self.assets.paths.get_asset_mut(id) {
             let (xcenter, ycenter) = path.center();
+            if self.gms.is_some() {
+                // gm8player: GameMaker: Studio's rounding to 32 bits (gmsref/reference.txt, path9 "rotated")
+                let radians = crate::instance::gms_radians(angle);
+                let cos = Real::from(crate::instance::cos32(radians) as f64);
+                let sin = Real::from(crate::instance::sin32(radians) as f64);
+                for point in &mut path.points {
+                    let (x, y) = (point.x - xcenter, point.y - ycenter);
+                    point.x = xcenter + crate::instance::stored(x * cos + y * sin);
+                    point.y = ycenter + crate::instance::stored(y * cos - x * sin);
+                }
+                path.update();
+                return Ok(Default::default())
+            }
             for point in &mut path.points {
                 crate::util::rotate_around(
                     point.x.as_mut_ref(),
@@ -9858,8 +10537,8 @@ impl Game {
         if let Some(path) = self.assets.paths.get_asset_mut(id) {
             let (xcenter, ycenter) = path.center();
             for path in &mut path.points {
-                path.x = xcenter + xscale * (path.x - xcenter);
-                path.y = ycenter + yscale * (path.y - ycenter);
+                path.x = xcenter + crate::instance::stored(xscale * (path.x - xcenter));
+                path.y = ycenter + crate::instance::stored(yscale * (path.y - ycenter));
             }
             path.update();
         }
@@ -10138,9 +10817,15 @@ impl Game {
         Ok(id.into())
     }
 
-    pub fn object_delete(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("object_delete")
+    pub fn object_delete(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let id = expect_args!(args, [int])?;
+        if self.assets.objects.get_asset(id).is_some() {
+            self.assets.objects[id as usize] = None;
+            self.refresh_event_holders();
+            Ok(Default::default())
+        } else {
+            Err(gml::Error::FunctionError("object_delete".into(), "Trying to delete non-existing object".into()))
+        }
     }
 
     pub fn object_event_clear(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -10157,7 +10842,9 @@ impl Game {
         if let Some(object) = self.assets.objects.get_asset_mut(object_index) {
             let instrs = match self.compiler.compile(code.as_ref()) {
                 Ok(instrs) => instrs,
-                Err(e) => return Err(gml::Error::FunctionError("object_event_add".into(), e.message)),
+                Err(e) => {
+                    return self.goes_on_after(gml::Error::FunctionError("object_event_add".into(), e.message))
+                },
             };
             let object_event_map = &mut object.events[ev_type as usize];
             match object_event_map.get_mut(&(ev_number as u32)) {
@@ -10215,9 +10902,17 @@ impl Game {
         Ok(Default::default())
     }
 
-    pub fn room_set_code(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("room_set_code")
+    pub fn room_set_code(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (room_id, code) = expect_args!(args, [int, bytes])?;
+        match self.compiler.compile(code.as_ref()) {
+            Ok(code) => {
+                if let Some(room) = self.assets.rooms.get_asset_mut(room_id) {
+                    room.creation_code = Ok(code);
+                }
+                Ok(Default::default())
+            },
+            Err(e) => self.goes_on_after(gml::Error::FunctionError("room_set_code".into(), e.message)),
+        }
     }
 
     pub fn room_set_background_color(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -10289,6 +10984,7 @@ impl Game {
                     follow_vspeed,
                     follow_target,
                     angle: view.angle,
+                    source_fraction: [0.0; 4],
                 };
             }
         }
@@ -10352,6 +11048,7 @@ impl Game {
                     follow_vborder: 32,
                     follow_hspeed: -1,
                     follow_vspeed: -1,
+                    source_fraction: [0.0; 4],
                 };
                 8
             ],
@@ -10424,19 +11121,56 @@ impl Game {
         }
     }
 
-    pub fn room_tile_add(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 9
-        not_implemented("room_tile_add")
+    pub fn room_tile_add(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (room_id, background, left, top, width, height, x, y, depth) =
+            expect_args!(args, [any, any, any, any, any, any, any, any, any])?;
+        let one = Value::from(1);
+        self.room_tile_add_ext(&[
+            room_id,
+            background,
+            left,
+            top,
+            width,
+            height,
+            x,
+            y,
+            depth,
+            one.clone(),
+            one.clone(),
+            one,
+        ])
     }
 
-    pub fn room_tile_add_ext(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 12
-        not_implemented("room_tile_add_ext")
+    pub fn room_tile_add_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (room_id, background, left, top, width, height, x, y, depth, xscale, yscale, alpha) =
+            expect_args!(args, [int, int, int, int, int, int, real, real, real, real, real, real])?;
+        let Some(room) = self.assets.rooms.get_asset_mut(room_id) else { return Ok((-1).into()) };
+        self.last_tile_id += 1;
+        room.tiles.push(Tile {
+            x: x.into(),
+            y: y.into(),
+            background_index: background.into(),
+            tile_x: left.into(),
+            tile_y: top.into(),
+            width: width.into(),
+            height: height.into(),
+            depth: depth.into(),
+            id: self.last_tile_id.into(),
+            alpha: alpha.into(),
+            blend: 0xffffff.into(),
+            xscale: xscale.into(),
+            yscale: yscale.into(),
+            visible: true.into(),
+        });
+        Ok(self.last_tile_id.into())
     }
 
-    pub fn room_tile_clear(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("room_tile_clear")
+    pub fn room_tile_clear(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let room_id = expect_args!(args, [int])?;
+        if let Some(room) = self.assets.rooms.get_asset_mut(room_id) {
+            room.tiles.clear();
+        }
+        Ok(Default::default())
     }
 
     pub fn part_type_create(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -11518,14 +12252,53 @@ impl Game {
         }
     }
 
-    pub fn ds_queue_write(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("ds_queue_write")
+    // GM8 writes the queue's whole store, and where in it the queue ends and starts
+    pub fn ds_queue_write(&self, args: &[Value]) -> gml::Result<Value> {
+        let id = expect_args!(args, [int])?;
+        match self.queues.get(id) {
+            Some(queue) => {
+                let len = queue.len() as u32;
+                let mut output = String::new();
+                for number in [201, len, 0, len] {
+                    output.push_str(&hex::encode_upper(number.to_le_bytes()));
+                }
+                output.extend(queue.iter().map(|v| hex::encode_upper(v.as_bytes())));
+                Ok(output.into())
+            },
+            None => Err(gml::Error::FunctionError("ds_queue_write".into(), ds::Error::NonexistentStructure(id).into())),
+        }
     }
 
-    pub fn ds_queue_read(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("ds_queue_read")
+    pub fn ds_queue_read(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (id, hex_data) = expect_args!(args, [int, string])?;
+        fn read_queue(mut reader: &[u8]) -> Option<ds::Queue> {
+            let mut number = || {
+                let mut bytes = [0u8; 4];
+                reader.read_exact(&mut bytes).ok().map(|_| u32::from_le_bytes(bytes) as usize)
+            };
+            let (version, end, start, size) = (number()?, number()?, number()?, number()?);
+            if version != 201 || start > end || end > size {
+                return None
+            }
+            let mut queue = (0..size).map(|_| Value::from_reader(&mut reader)).collect::<Option<ds::Queue>>()?;
+            queue.truncate(end);
+            queue.drain(..start);
+            Some(queue)
+        }
+        match self.queues.get_mut(id) {
+            Some(queue) => {
+                match hex::decode(hex_data.as_ref()) {
+                    Ok(data) => {
+                        if let Some(read) = read_queue(&data) {
+                            *queue = read;
+                        }
+                    },
+                    Err(e) => eprintln!("Warning (ds_queue_read): {}", e),
+                }
+                Ok(Default::default())
+            },
+            None => Err(gml::Error::FunctionError("ds_queue_read".into(), ds::Error::NonexistentStructure(id).into())),
+        }
     }
 
     pub fn ds_list_create(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -11689,11 +12462,12 @@ impl Game {
         }
     }
 
+    // gm8player: GameMaker: Studio's runner shuffles like this (checked with the real one), and GM8's most likely too
     pub fn ds_list_shuffle(&mut self, args: &[Value]) -> gml::Result<Value> {
         let id = expect_args!(args, [int])?;
         match self.lists.get_mut(id) {
             Some(list) => {
-                for _ in 1..list.len() {
+                for _ in 0..list.len() * 8 {
                     let id1 = self.rand.next_int(list.len() as u32 - 1);
                     let id2 = self.rand.next_int(list.len() as u32 - 1);
                     list.swap(id1 as usize, id2 as usize);
@@ -12366,14 +13140,17 @@ impl Game {
         }
     }
 
-    pub fn ds_grid_add_region(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 6
-        not_implemented("ds_grid_add_region")
+    pub fn ds_grid_add_region(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (id, x1, y1, x2, y2, val) = expect_args!(args, [int, int, int, int, int, any])?;
+        self.grid("ds_grid_add_region", id)?.region_mut(x1, y1, x2, y2).for_each(|cell| add_to_cell(cell, &val));
+        Ok(Default::default())
     }
 
-    pub fn ds_grid_multiply_region(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 6
-        not_implemented("ds_grid_multiply_region")
+    pub fn ds_grid_multiply_region(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (id, x1, y1, x2, y2, val) = expect_args!(args, [int, int, int, int, int, any])?;
+        let grid = self.grid("ds_grid_multiply_region", id)?;
+        grid.region_mut(x1, y1, x2, y2).for_each(|cell| multiply_cell(cell, &val));
+        Ok(Default::default())
     }
 
     pub fn ds_grid_set_disk(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -12388,29 +13165,48 @@ impl Game {
         }
     }
 
-    pub fn ds_grid_add_disk(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 5
-        not_implemented("ds_grid_add_disk")
+    pub fn ds_grid_add_disk(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (id, xm, ym, r, val) = expect_args!(args, [int, real, real, real, any])?;
+        self.grid("ds_grid_add_disk", id)?.disk_mut(xm, ym, r).for_each(|cell| add_to_cell(cell, &val));
+        Ok(Default::default())
     }
 
-    pub fn ds_grid_multiply_disk(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 5
-        not_implemented("ds_grid_multiply_disk")
+    pub fn ds_grid_multiply_disk(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let (id, xm, ym, r, val) = expect_args!(args, [int, real, real, real, any])?;
+        self.grid("ds_grid_multiply_disk", id)?.disk_mut(xm, ym, r).for_each(|cell| multiply_cell(cell, &val));
+        Ok(Default::default())
     }
 
-    pub fn ds_grid_set_grid_region(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 8
-        not_implemented("ds_grid_set_grid_region")
+    /// gm8player: changes cells with those of a part of a grid, which may be the same one
+    fn grid_from_grid(&mut self, name: &str, args: &[Value], change: fn(&mut Value, &Value)) -> gml::Result<Value> {
+        let (id, source, x1, y1, x2, y2, xpos, ypos) = expect_args!(args, [int, int, int, int, int, int, int, int])?;
+        let (left, top) = (x1.min(x2), y1.min(y2));
+        let source = self.grid(name, source)?;
+        let cells: Vec<_> = source.region_positioned(x1, y1, x2, y2).map(|(at, cell)| (at, cell.clone())).collect();
+        let grid = self.grid(name, id)?;
+        for ((x, y), value) in cells {
+            if let Some(cell) = grid.get_mut(x as i32 - left + xpos, y as i32 - top + ypos) {
+                change(cell, &value);
+            }
+        }
+        Ok(Default::default())
     }
 
-    pub fn ds_grid_add_grid_region(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 8
-        not_implemented("ds_grid_add_grid_region")
+    fn grid(&mut self, function: &str, id: i32) -> gml::Result<&mut ds::Grid> {
+        let error = || gml::Error::FunctionError(function.into(), ds::Error::NonexistentStructure(id).into());
+        self.grids.get_mut(id).ok_or_else(error)
     }
 
-    pub fn ds_grid_multiply_grid_region(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 8
-        not_implemented("ds_grid_multiply_grid_region")
+    pub fn ds_grid_set_grid_region(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.grid_from_grid("ds_grid_set_grid_region", args, |cell, value| *cell = value.clone())
+    }
+
+    pub fn ds_grid_add_grid_region(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.grid_from_grid("ds_grid_add_grid_region", args, add_to_cell)
+    }
+
+    pub fn ds_grid_multiply_grid_region(&mut self, args: &[Value]) -> gml::Result<Value> {
+        self.grid_from_grid("ds_grid_multiply_grid_region", args, multiply_cell)
     }
 
     pub fn ds_grid_get(&self, args: &[Value]) -> gml::Result<Value> {
@@ -12462,40 +13258,40 @@ impl Game {
     pub fn ds_grid_get_mean(&self, args: &[Value]) -> gml::Result<Value> {
         let (id, x1, y1, x2, y2) = expect_args!(args, [int, int, int, int, int])?;
         if let Some(grid) = self.grids.get(id) {
-            let mut count = 0;
-            Ok(grid
-                .region(x1, y1, x2, y2)
-                .filter_map(Value::as_real)
-                .reduce(|acc, val| {
-                    count += 1;
-                    acc + val
-                })
-                .map(|x| x / Real::from(count))
-                .unwrap_or_default()
-                .into())
+            Ok(mean(grid.region(x1, y1, x2, y2)))
         } else {
-            Err(gml::Error::FunctionError("ds_grid_get_max".into(), ds::Error::NonexistentStructure(id).into()))
+            Err(gml::Error::FunctionError("ds_grid_get_mean".into(), ds::Error::NonexistentStructure(id).into()))
         }
     }
 
-    pub fn ds_grid_get_disk_sum(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("ds_grid_get_disk_sum")
+    /// gm8player: the cells of a disk that hold numbers
+    fn disk_numbers(&self, function: &str, args: &[Value]) -> gml::Result<Vec<Value>> {
+        let (id, xm, ym, r) = expect_args!(args, [int, real, real, real])?;
+        match self.grids.get(id) {
+            Some(grid) => Ok(grid.disk(xm, ym, r).filter(|cell| cell.as_real().is_some()).cloned().collect()),
+            None => Err(gml::Error::FunctionError(function.into(), ds::Error::NonexistentStructure(id).into())),
+        }
     }
 
-    pub fn ds_grid_get_disk_max(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("ds_grid_get_disk_max")
+    pub fn ds_grid_get_disk_sum(&self, args: &[Value]) -> gml::Result<Value> {
+        let cells = self.disk_numbers("ds_grid_get_disk_sum", args)?;
+        Ok(cells.iter().filter_map(Value::as_real).sum::<Real>().into())
     }
 
-    pub fn ds_grid_get_disk_min(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("ds_grid_get_disk_min")
+    pub fn ds_grid_get_disk_max(&self, args: &[Value]) -> gml::Result<Value> {
+        let cells = self.disk_numbers("ds_grid_get_disk_max", args)?;
+        let max = |acc: Real, val: Real| if val >= acc { val } else { acc };
+        Ok(cells.iter().filter_map(Value::as_real).fold(Real::from(-100000000), max).into())
     }
 
-    pub fn ds_grid_get_disk_mean(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        not_implemented("ds_grid_get_disk_mean")
+    pub fn ds_grid_get_disk_min(&self, args: &[Value]) -> gml::Result<Value> {
+        let cells = self.disk_numbers("ds_grid_get_disk_min", args)?;
+        let min = |acc: Real, val: Real| if val <= acc { val } else { acc };
+        Ok(cells.iter().filter_map(Value::as_real).fold(Real::from(100000000), min).into())
+    }
+
+    pub fn ds_grid_get_disk_mean(&self, args: &[Value]) -> gml::Result<Value> {
+        Ok(mean(self.disk_numbers("ds_grid_get_disk_mean", args)?.iter()))
     }
 
     pub fn ds_grid_value_exists(&self, args: &[Value]) -> gml::Result<Value> {
@@ -12575,9 +13371,19 @@ impl Game {
         }
     }
 
-    pub fn ds_grid_shuffle(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("ds_grid_shuffle")
+    pub fn ds_grid_shuffle(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let id = expect_args!(args, [int])?;
+        let Some(grid) = self.grids.get_mut(id) else {
+            let text = ds::Error::NonexistentStructure(id).into();
+            return Err(gml::Error::FunctionError("ds_grid_shuffle".into(), text))
+        };
+        let (width, height) = (grid.width() as u32, grid.height() as u32);
+        for _ in 0..width * height * 8 {
+            let (x1, x2) = (self.rand.next_int(width - 1), self.rand.next_int(width - 1));
+            let (y1, y2) = (self.rand.next_int(height - 1), self.rand.next_int(height - 1));
+            grid.swap((x1, y1), (x2, y2));
+        }
+        Ok(Default::default())
     }
 
     pub fn ds_grid_write(&self, args: &[Value]) -> gml::Result<Value> {
@@ -12715,9 +13521,10 @@ impl Game {
         Ok(Default::default())
     }
 
-    pub fn sound_set_search_directory(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("sound_set_search_directory")
+    // Sounds are only looked for where the game says: this is for sounds that GM8 plays through Windows
+    pub fn sound_set_search_directory(&mut self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
     pub fn sound_effect_set(&mut self, _args: &[Value]) -> gml::Result<Value> {
@@ -12780,99 +13587,100 @@ impl Game {
         not_implemented("sound_3d_set_sound_cone")
     }
 
-    pub fn cd_init(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_init")
+    // gm8player: there's no CD drive
+    pub fn cd_init(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(Default::default())
     }
 
-    pub fn cd_present(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_present")
+    pub fn cd_present(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(gml::FALSE.into())
     }
 
-    pub fn cd_number(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_number")
+    pub fn cd_number(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(0.into())
     }
 
-    pub fn cd_playing(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_playing")
+    pub fn cd_playing(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(gml::FALSE.into())
     }
 
-    pub fn cd_paused(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_paused")
+    pub fn cd_paused(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(gml::FALSE.into())
     }
 
-    pub fn cd_track(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_track")
+    pub fn cd_track(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(0.into())
     }
 
-    pub fn cd_length(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_length")
+    pub fn cd_length(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(0.into())
     }
 
-    pub fn cd_track_length(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("cd_track_length")
+    pub fn cd_track_length(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(0.into())
     }
 
-    pub fn cd_position(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_position")
+    pub fn cd_position(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(0.into())
     }
 
-    pub fn cd_track_position(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_track_position")
+    pub fn cd_track_position(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(0.into())
     }
 
-    pub fn cd_play(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        not_implemented("cd_play")
+    pub fn cd_play(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any, any])?;
+        Ok(Default::default())
     }
 
-    pub fn cd_stop(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_stop")
+    pub fn cd_stop(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(Default::default())
     }
 
-    pub fn cd_pause(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_pause")
+    pub fn cd_pause(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(Default::default())
     }
 
-    pub fn cd_resume(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_resume")
+    pub fn cd_resume(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(Default::default())
     }
 
-    pub fn cd_set_position(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("cd_set_position")
+    pub fn cd_set_position(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn cd_set_track_position(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("cd_set_track_position")
+    pub fn cd_set_track_position(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok(Default::default())
     }
 
-    pub fn cd_open_door(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_open_door")
+    pub fn cd_open_door(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(Default::default())
     }
 
-    pub fn cd_close_door(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 0
-        not_implemented("cd_close_door")
+    pub fn cd_close_door(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [])?;
+        Ok(Default::default())
     }
 
-    pub fn mci_command(&self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        not_implemented("MCI_command")
+    pub fn mci_command(&self, args: &[Value]) -> gml::Result<Value> {
+        expect_args!(args, [any])?;
+        Ok("".into())
     }
 
     pub fn d3d_start(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -13631,25 +14439,28 @@ impl Game {
         let (model_id, fname) = expect_args!(args, [int, bytes])?;
         let fname = self.decode_str(fname.as_ref());
         fn load_model(fname: &str) -> Result<model::Model, Box<dyn std::error::Error>> {
-            let mut file = std::io::BufReader::new(std::fs::File::open(file::to_path(&fname).as_ref())?);
-            let version = file::read_real(&mut file)?;
-            if version != 100.0 {
+            // gm8player: numbers like -1.4E-9 and lines that end with only LF work too, as in WannaFest22's models
+            fn numbers(line: &[u8]) -> impl Iterator<Item = f64> + '_ {
+                line.split(|b| b.is_ascii_whitespace()).filter(|text| !text.is_empty()).map(|text| {
+                    let number = String::from_utf8_lossy(text).replace(',', ".").parse::<f64>();
+                    number.ok().filter(|n| n.is_finite()).unwrap_or(0.0)
+                })
+            }
+            let text = std::fs::read(file::to_path(&fname).as_ref())?;
+            let mut lines = text.split(|&b| b == b'\n').map(numbers);
+            if lines.next().and_then(|mut line| line.next()) != Some(100.0) {
                 return Err("invalid version".into())
             };
-            file::skip_line(&mut file)?;
-            let command_count = match file::read_real(&mut file)? as i32 {
+            let command_count = match lines.next().and_then(|mut line| line.next()).unwrap_or(0.0) as i32 {
                 x if x < 0 => return Err("negative command count".into()),
                 x => x as usize,
             };
-            file::skip_line(&mut file)?;
-            let mut commands = Vec::with_capacity(command_count);
+            let mut commands = Vec::with_capacity(command_count.min(text.len()));
             for _ in 0..command_count {
-                let cmd = file::read_real(&mut file)?.round() as i32;
+                let mut line = lines.next().ok_or("unexpected end of the file")?;
+                let cmd = line.next().unwrap_or(0.0).round() as i32;
                 let mut args = [0.0; 10];
-                for x in &mut args {
-                    *x = file::read_real(&mut file)?;
-                }
-                file::skip_line(&mut file)?;
+                args.iter_mut().zip(line).for_each(|(arg, number)| *arg = number);
                 commands.push(match cmd {
                     0 => model::Command::Begin((args[0] as i32).into()),
                     1 => model::Command::End,

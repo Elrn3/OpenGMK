@@ -1,5 +1,6 @@
 use crate::{
     game::{Game, GetAsset},
+    instance::{cos32, gms_floats, gms_radians, sin32, stored, Instance},
     math::Real,
     util,
 };
@@ -54,6 +55,11 @@ impl Game {
     // Returns true if path end event should be called
     pub fn apply_speeds(&self, handle: usize) -> bool {
         let instance = self.room.instance_list.get(handle);
+        if gms_floats() {
+            if let Some(path_ended) = self.gms_follow_path(instance) {
+                return path_ended
+            }
+        }
         // Apply hspeed and vspeed to x and y
         let hspeed = instance.hspeed.get();
         let vspeed = instance.vspeed.get();
@@ -155,6 +161,84 @@ impl Game {
 
         // Run path end event
         run_event
+    }
+
+    /// gm8player: moves an instance along its path as GameMaker: Studio does, and returns whether its path end event
+    /// runs, or None if it isn't on a path. Unlike in GameMaker 8:
+    /// - its own speed doesn't move it, and it's put on the path even with a path speed of 0 (without the event);
+    /// - path_orientation turns the path the way angles go on the screen;
+    /// - a path it follows backwards is still placed by the path's start;
+    /// - the position may stay outside of 0 to 1 after an end, and its direction stays if it doesn't move.
+    /// With this rounding to 32 bits, all 1281 steps of the followers in gmsref/reference.txt (group path9) are as the
+    /// real runner's.
+    fn gms_follow_path(&self, instance: &Instance) -> Option<bool> {
+        let path = self.assets.paths.get_asset(instance.path_index.get()).filter(|path| path.length > 0.into())?;
+        let scale = instance.path_scale.get().into_inner();
+        let speed = instance.path_speed.get().into_inner();
+        let old_position = instance.path_position.get();
+        let rate = (path.get_point(old_position).speed.into_inner() / 100.0 / scale) as f32 as f64;
+        let mut position = (old_position.into_inner() + rate * speed / path.length.into_inner()) as f32;
+
+        let angle = gms_radians(instance.path_orientation.get());
+        let (cos, sin) = (cos32(angle) as f64, sin32(angle) as f64);
+        let start = path.get_point(0.into());
+        // How far a position is from the path's start, for this instance
+        let from_start = |position: f32| {
+            let point = path.get_point(Real::from(position as f64));
+            let (x, y) = ((point.x - start.x).into_inner(), (point.y - start.y).into_inner());
+            (scale * (x * cos + y * sin), scale * (y * cos - x * sin))
+        };
+
+        let ended = position <= 0.0 || position >= 1.0;
+        if ended {
+            let backwards = position < 0.0;
+            let wrapped = if backwards { position + 1.0 } else { position - 1.0 };
+            match instance.path_endaction.get() {
+                1 => position = wrapped, // Continue from start
+                2 => {
+                    // Continue from end
+                    position = wrapped;
+                    let (x, y) = from_start(1.0);
+                    let sign = if backwards { -1.0 } else { 1.0 };
+                    instance.path_xstart.set(stored(instance.path_xstart.get() + Real::from(sign * x)));
+                    instance.path_ystart.set(stored(instance.path_ystart.get() + Real::from(sign * y)));
+                },
+                3 => {
+                    // Reverse
+                    position = if backwards { -position } else { 2.0 - position };
+                    instance.path_speed.set(Real::from(if backwards { speed.abs() } else { 0.0 - speed.abs() }));
+                },
+                _ => {
+                    // Stop
+                    position = if position >= 1.0 { 1.0 } else { 0.0 };
+                    instance.path_index.set(-1);
+                },
+            }
+        }
+        instance.path_position.set(Real::from(position as f64));
+
+        let (x, y) = from_start(position);
+        let x = stored(instance.path_xstart.get() + Real::from(x));
+        let y = stored(instance.path_ystart.get() + Real::from(y));
+        let xdist = (x - instance.x.get()).into_inner() as f32;
+        let ydist = (y - instance.y.get()).into_inner() as f32;
+        let mut direction = instance.direction.get();
+        if xdist != 0.0 || ydist != 0.0 {
+            let radians = f64::from(0.0 - ydist).atan2(f64::from(xdist)) as f32;
+            let mut degrees = (f64::from(radians) * 180.0 / f64::from(std::f32::consts::PI)) as f32;
+            if degrees < 0.0 {
+                degrees += 360.0;
+            }
+            if (degrees - degrees.round()).abs() < 0.0001 {
+                degrees = degrees.round();
+            }
+            direction = Real::from(f64::from(degrees));
+        }
+        instance.set_speed_direction(0.into(), direction);
+        instance.x.set(x);
+        instance.y.set(y);
+        instance.bbox_is_stale.set(true);
+        Some(ended && speed != 0.0)
     }
 
     /// "bounces" the instance against any instances or only solid ones, depending on solid_only

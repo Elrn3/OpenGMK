@@ -2,6 +2,7 @@ pub(crate) mod adpcm;
 pub mod bgm;
 pub(crate) mod dll_audio;
 pub use dll_audio::find_file;
+mod effects;
 pub mod gmfmod;
 mod gsm610;
 mod mixer;
@@ -102,11 +103,15 @@ impl Source for InterprocessSource {
     fn reset(&mut self) {}
 }
 
+/// What plays sound on this system (local change)
+pub(crate) fn api() -> Api {
+    if cfg!(target_os = "android") { Api::AAudio } else { Api::SoundIo }
+}
+
 impl AudioManager {
     pub fn new(do_output: bool, capture_audio: bool) -> Self {
         // TODO: not all these unwraps
-        let api = if cfg!(target_os = "android") { Api::AAudio } else { Api::SoundIo };
-        let session = Session::new(api).unwrap();
+        let session = Session::new(api()).unwrap();
         let device = session.default_output_device().unwrap();
         let sample_rate = device.sample_rate();
         let channel_count = device.channel_count();
@@ -164,6 +169,8 @@ impl AudioManager {
             std::thread::spawn(move || {
                 let stream = session.open_output_stream(device).unwrap();
 
+                // The last seconds are kept for bug reports (local change, see report.rs)
+                let mixer = crate::report::SoundTap::new(mixer);
                 match crate::devtest::audio_dump_path() {
                     Some(path) => stream.play(crate::devtest::AudioDump::new(mixer, &path)).unwrap(),
                     None => stream.play(mixer).unwrap(),
@@ -252,6 +259,7 @@ impl AudioManager {
             handle.player.sample_rate().into(),
             1, // mp3 length() already takes channels into account
         ) + start_time;
+        crate::report::sound("play", true, handle.id.into());
         self.multimedia_end = Some((handle.id, Some(end_time)));
         if self.do_output {
             let _ = self.mixer_handle.add_exclusive(
@@ -270,6 +278,7 @@ impl AudioManager {
             handle.player.sample_rate().into(),
             handle.player.channel_count().into(),
         ) + start_time;
+        crate::report::sound("play", true, handle.id.into());
         if handle.exclusive {
             self.multimedia_end = Some((handle.id, Some(end_time)));
         } else if self.end_times.get(&handle.id) != Some(&None) {
@@ -299,6 +308,7 @@ impl AudioManager {
     }
 
     pub fn loop_mp3(&mut self, handle: &Mp3Handle) {
+        crate::report::sound("loop", true, handle.id.into());
         self.multimedia_end = Some((handle.id, None));
         if self.do_output {
             let _ = self.mixer_handle.add_exclusive(
@@ -312,6 +322,7 @@ impl AudioManager {
     }
 
     pub fn loop_wav(&mut self, handle: &WavHandle) {
+        crate::report::sound("loop", true, handle.id.into());
         if handle.exclusive {
             self.multimedia_end = Some((handle.id, None));
         } else {
@@ -341,9 +352,13 @@ impl AudioManager {
     }
 
     pub fn stop_sound(&mut self, id: i32) {
-        self.end_times.remove(&id);
+        let mut played = self.end_times.remove(&id).is_some();
         if self.multimedia_end.map(|(x, _)| x) == Some(id) {
             self.multimedia_end = None;
+            played = true;
+        }
+        if played {
+            crate::report::sound("stop", true, id.into());
         }
         if self.do_output {
             let _ = self.mixer_handle.stop(id);
@@ -351,6 +366,9 @@ impl AudioManager {
     }
 
     pub fn stop_all(&mut self) {
+        if !self.end_times.is_empty() || self.multimedia_end.is_some() {
+            crate::report::sound("stop all", false, 0);
+        }
         self.end_times.clear();
         self.multimedia_end = None;
         if self.do_output {

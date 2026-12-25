@@ -317,8 +317,8 @@ impl ControlWindow {
         info.game.renderer.resize_framebuffer(info.config.ui_width.into(), info.config.ui_height.into(), true);
         info.game.renderer.set_view(
             0, 0,
-            info.config.ui_width.into(),
-            info.config.ui_height.into(),
+            info.config.ui_width,
+            info.config.ui_height,
             0.0,
             0, 0,
             info.config.ui_width.into(),
@@ -391,8 +391,8 @@ impl ControlWindow {
         game.renderer.set_view(
             0,
             0,
-            game.unscaled_width as _,
-            game.unscaled_height as _,
+            game.unscaled_width,
+            game.unscaled_height,
             0.0,
             0,
             0,

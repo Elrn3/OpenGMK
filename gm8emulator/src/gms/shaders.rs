@@ -56,7 +56,7 @@ pub fn translate(vertex: &str, fragment: &str) -> Translated {
         }
         body.push('\n');
     }
-    let body = respell(&body, |word| match word {
+    let body = respell(&body, |word, _| match word {
         "attribute" => Some("in".into()),
         "varying" => Some("out".into()),
         "main" => Some("gm8p_main".into()),
@@ -100,7 +100,7 @@ pub fn translate(vertex: &str, fragment: &str) -> Translated {
         body.push_str(line);
         body.push('\n');
     }
-    let body = respell(&body, |word| match word {
+    let body = respell(&body, |word, _| match word {
         "varying" => Some("in".into()),
         "gl_FragColor" => Some("gm8p_FragColor".into()),
         _ => None,
@@ -112,7 +112,7 @@ pub fn translate(vertex: &str, fragment: &str) -> Translated {
 }
 
 /// The source's lines, without the ones GLSL 3.30 doesn't take: a version line, and extensions that are built in
-fn lines(source: &str) -> impl Iterator<Item = &str> {
+pub fn lines(source: &str) -> impl Iterator<Item = &str> {
     source.lines().map(|line| line.trim_end_matches('\r')).filter(|line| {
         let line = line.trim_start();
         !(line.starts_with("#version") || (line.starts_with("#extension") && line.contains("GL_OES_standard_derivatives")))
@@ -120,14 +120,15 @@ fn lines(source: &str) -> impl Iterator<Item = &str> {
 }
 
 /// A line's words, leaving out a comment at the end
-fn code_words(line: &str) -> Vec<&str> {
+pub fn code_words(line: &str) -> Vec<&str> {
     let code = line.split("//").next().unwrap_or("");
     code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect()
 }
 
 /// Changes words (names and keywords) in GLSL source: those `change` gives a new spelling for, the texture functions
-/// that are spelt differently in GLSL 3.30, and names that GLSL 3.30 reserves
-fn respell(source: &str, change: impl Fn(&str) -> Option<String>) -> String {
+/// that are spelt differently in GLSL 3.30, and names that GLSL 3.30 reserves. `change` is also told whether a word is
+/// a part of something: the x in `position.x`.
+pub fn respell(source: &str, change: impl Fn(&str, bool) -> Option<String>) -> String {
     let mut out = String::with_capacity(source.len() + 256);
     let bytes = source.as_bytes();
     let mut i = 0;
@@ -141,10 +142,12 @@ fn respell(source: &str, change: impl Fn(&str) -> Option<String>) -> String {
             let word = &source[start..i];
             // A word straight after a digit is part of a number (1.0e5, 0x1F)
             let in_number = start > 0 && bytes[start - 1].is_ascii_digit();
+            // (A comment can end with a dot in the line before)
+            let member = source[..start].trim_end_matches([' ', '\t']).ends_with('.');
             let new = if in_number {
                 None
             } else {
-                change(word).or_else(|| match word {
+                change(word, member).or_else(|| match word {
                     // Everything runs at full precision, as on Windows (Direct3D has no lower precisions). GameMaker:
                     // Studio's header asks for mediump, which phone GPUs honour with 16-bit floats: too coarse to step
                     // one texel across a large atlas, so a blur that steps texel by texel samples the same place
@@ -206,7 +209,7 @@ mod tests {
 
     #[test]
     fn leaves_numbers_and_other_words_alone() {
-        let out = respell("float x = 1.0e5 + 0x1F; vec2 texture2DCoord; // é texture", |_| None);
+        let out = respell("float x = 1.0e5 + 0x1F; vec2 texture2DCoord; // é texture", |_, _| None);
         assert_eq!(out, "float x = 1.0e5 + 0x1F; vec2 texture2DCoord; // é gm8p_texture");
     }
 }

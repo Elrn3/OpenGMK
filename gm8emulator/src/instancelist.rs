@@ -1,7 +1,7 @@
 use crate::{
     gml,
     instance::{Instance, InstanceState},
-    math::Real,
+    numbermap::NumberMap,
     tile::Tile,
     types::ID,
 };
@@ -10,7 +10,7 @@ use serde::{
     ser::{SerializeSeq, SerializeStruct},
     Deserialize, Deserializer, Serialize, Serializer,
 };
-use std::{collections::HashMap, fmt};
+use std::fmt;
 
 /// Elements per Chunk (fixed size).
 const CHUNK_SIZE: usize = 256;
@@ -169,16 +169,16 @@ fn nb_coll_iter_advance<T: Copy>(coll: &[T], idx: &mut usize) -> Option<T> {
 pub struct InstanceList {
     chunks: ChunkList<Instance>,
     draw_order: Vec<usize>,
-    object_id_map: HashMap<ID, Vec<usize>>, // Object ID <-> Count
-    object_id_map_inherit: HashMap<ID, Vec<usize>>,
+    object_id_map: NumberMap<ID, Vec<usize>>, // Object ID <-> Count
+    object_id_map_inherit: NumberMap<ID, Vec<usize>>,
     /// gm8player: set in a GameMaker: Studio game, which orders its instances differently (see `GmsOrder`)
     #[serde(skip)]
     gms: Option<Box<GmsOrder>>,
 }
 
 /// gm8player: how GameMaker: Studio 1.4 keeps its instances, as its own runner shows them (gmsref/reference.txt):
-/// - `draw_order` stays sorted by depth, highest first, and a new instance goes in at once before the others of its
-///   depth. Drawing and `with (all)` go through it in this order; the room's start and end events go through it
+/// - `draw_order` stays sorted by the depth each instance was put into it with (`Instance::gms_placed_depth`), highest
+///   first, and a new instance goes in at once before the others of its depth. Drawing and `with (all)` go through it in this order; the room's start and end events go through it
 ///   backwards.
 /// - Each object's list (`object_id_map`, and `object_id_map_inherit` with its children's instances) is in the order
 ///   instances joined it: the order its events run in and `instance_find` counts in. An instance only runs an event
@@ -187,7 +187,9 @@ pub struct InstanceList {
 ///   then through the rest of the object's list backwards, newest first. When that makes exactly two instances, it
 ///   goes through them the other way round.
 /// - A change of depth only moves an instance in `draw_order` later, in `gms_process`, which runs before the step and
-///   before drawing. It then goes before the others of its depth.
+///   before drawing. The changed ones are moved one by one, in the order they changed in, each before the others of its
+///   depth. Until then, the depths they were put there with still count: Heavenly Host's cherry stage changes 190
+///   depths in its creation code, then makes the player, which has to go in front of the door it comes from.
 /// - A deactivated instance is skipped at once but only taken out of the lists in `gms_process`. Activated before that,
 ///   it keeps its places. Activated after, it comes back into the lists in the next `gms_process`, as the newest
 ///   instance of its object, and before the others of its depth in `draw_order`. Instances come back in the order
@@ -286,8 +288,8 @@ impl InstanceList {
         Self {
             chunks: ChunkList::new(),
             draw_order: Vec::new(),
-            object_id_map: HashMap::new(),
-            object_id_map_inherit: HashMap::new(),
+            object_id_map: Default::default(),
+            object_id_map_inherit: Default::default(),
             gms: None,
         }
     }
@@ -326,15 +328,14 @@ impl InstanceList {
         }
     }
 
-    /// gm8player: where an instance of this depth goes in `draw_order`: before the others of its depth
-    fn gms_depth_slot(&self, depth: Real) -> usize {
-        let sorted = self.gms.as_ref().map_or(true, |gms| gms.depth_changed.borrow().is_empty());
-        if sorted {
-            self.draw_order.partition_point(|&h| self.get(h).depth.get() > depth)
-        } else {
-            // some instances aren't where their depth says yet, so look as GameMaker: Studio would, from the front
-            self.draw_order.iter().position(|&h| self.get(h).depth.get() <= depth).unwrap_or(self.draw_order.len())
-        }
+    /// gm8player: puts an instance into `draw_order` where its depth says, before the others of that depth. The
+    /// others count with the depth they were put there with, not with one they've been given since.
+    fn gms_place(&mut self, handle: usize) {
+        let instance = self.get(handle);
+        let depth = instance.depth.get();
+        instance.gms_placed_depth.set(depth);
+        let slot = self.draw_order.partition_point(|&h| self.get(h).gms_placed_depth.get() > depth);
+        self.draw_order.insert(slot, handle);
     }
 
     /// gm8player: adds an instance to its object's lists, as the newest
@@ -381,14 +382,12 @@ impl InstanceList {
         for handle in changed {
             if let Some(position) = self.draw_order.iter().position(|&h| h == handle) {
                 self.draw_order.remove(position);
-                let slot = self.gms_depth_slot(self.get(handle).depth.get());
-                self.draw_order.insert(slot, handle);
+                self.gms_place(handle);
             }
         }
         for handle in returning {
             self.gms_join_objects(handle);
-            let slot = self.gms_depth_slot(self.get(handle).depth.get());
-            self.draw_order.insert(slot, handle);
+            self.gms_place(handle);
         }
     }
 
@@ -545,9 +544,8 @@ impl InstanceList {
     pub fn insert(&mut self, el: Instance) -> usize {
         if self.gms.is_some() {
             // gm8player: GameMaker: Studio puts a new instance before the others of its depth
-            let slot = self.gms_depth_slot(el.depth.get());
             let value = self.chunks.insert(el);
-            self.draw_order.insert(slot, value);
+            self.gms_place(value);
             self.gms_join_objects(value);
             return value
         }
@@ -831,8 +829,8 @@ fn defrag(list: &[usize]) -> Vec<usize> {
     output
 }
 
-fn defrag_map(map: &HashMap<i32, Vec<usize>>, all_insts: &[usize]) -> HashMap<i32, Vec<usize>> {
-    let mut output = HashMap::new();
+fn defrag_map(map: &NumberMap<i32, Vec<usize>>, all_insts: &[usize]) -> NumberMap<i32, Vec<usize>> {
+    let mut output = NumberMap::default();
     for (obj_id, in_vec) in map.iter() {
         let mut out_vec = Vec::with_capacity(in_vec.len());
         for i in in_vec.iter() {

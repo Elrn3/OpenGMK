@@ -135,14 +135,23 @@ impl Grid {
             .and_then(move |(x, y): (usize, usize)| self.grid.get_mut(x).and_then(|col| col.get_mut(y)))
     }
 
+    /// gm8player: swaps two cells, which must be in the grid
+    pub fn swap(&mut self, (x1, y1): (i32, i32), (x2, y2): (i32, i32)) {
+        let value = self.grid[x1 as usize][y1 as usize].clone();
+        self.grid[x1 as usize][y1 as usize] = std::mem::replace(&mut self.grid[x2 as usize][y2 as usize], value);
+    }
+
     fn range_x(&self, x1: i32, x2: i32) -> std::ops::Range<usize> {
         let (x1, x2) = if x1 < x2 { (x1, x2) } else { (x2, x1) };
-        (x1.max(0) as usize)..((x2 + 1).clamp(0, self.width() as _) as usize)
+        // gm8player: regions outside of the grid used to panic
+        let end = x2.saturating_add(1).clamp(0, self.width() as _);
+        (x1.clamp(0, end) as usize)..(end as usize)
     }
 
     fn range_y(&self, y1: i32, y2: i32) -> std::ops::Range<usize> {
         let (y1, y2) = if y1 < y2 { (y1, y2) } else { (y2, y1) };
-        (y1.max(0) as usize)..((y2 + 1).clamp(0, self.height() as _) as usize)
+        let end = y2.saturating_add(1).clamp(0, self.height() as _);
+        (y1.clamp(0, end) as usize)..(end as usize)
     }
 
     /// Goes through each column

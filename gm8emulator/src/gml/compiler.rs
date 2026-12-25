@@ -78,6 +78,12 @@ impl Compiler {
         self.extension_fn_names.entry(name).or_insert(index);
     }
 
+    /// The name of an ExtensionFunction, for logs
+    pub fn get_extension_function_name(&self, index: usize) -> Option<String> {
+        let (name, _) = self.extension_fn_names.iter().find(|(_, &i)| i == index)?;
+        Some(String::from_utf8_lossy(name).into_owned())
+    }
+
     /// Register a user constant and its index.
     pub fn register_user_constant(&mut self, name: Box<[u8]>, index: usize) {
         self.user_constant_names.insert(name, index);

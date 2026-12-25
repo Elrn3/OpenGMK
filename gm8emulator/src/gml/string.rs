@@ -2,7 +2,7 @@ use encoding_rs::Encoding;
 use serde::{de::Visitor, Deserialize, Deserializer, Serialize, Serializer};
 use std::{borrow::Cow, fmt, rc::Rc};
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct String(Rc<[u8]>);
 
@@ -36,6 +36,13 @@ impl AsRef<[u8]> for String {
 impl fmt::Display for String {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         std::string::String::from_utf8_lossy(&self.0).fmt(f)
+    }
+}
+
+// gm8player: as text, for logs
+impl fmt::Debug for String {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Debug::fmt(&self.decode_utf8(), f)
     }
 }
 

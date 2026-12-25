@@ -1,0 +1,3 @@
+# This one shows all 14 particle shapes of GameMaker: Studio, which are YoYo Games' pictures (see
+# gm8emulator/src/gms/shapes.rs). Run the test in the real runner to get it.
+draw8_9shapes.png

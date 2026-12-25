@@ -7,6 +7,8 @@ pub mod kernel;
 pub mod mappings;
 pub mod network;
 pub mod rand;
+pub mod resource_files;
+pub mod rtf;
 pub mod runtime;
 pub mod string;
 pub mod value;
@@ -76,7 +78,7 @@ impl Function {
     }
 }
 
-trait FunctionTryFromEnum: Sized {
+pub(crate) trait FunctionTryFromEnum: Sized {
     fn pick(e: &Function) -> Option<Self>;
     // TODO: FnPtr trait is only nightly in 1.77.2, so we had to roll our own.
     fn addr(&self) -> *const ();

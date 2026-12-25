@@ -1245,7 +1245,7 @@ pub const FUNCTIONS: phf::OrderedMap<&'static str, Function> = phf_ordered_map! 
     "string_format" => Function::Pure(Game::string_format),
     "chr" => Function::Constant(Game::chr),
     "ansi_char" => Function::Pure(Game::ansi_char),
-    "ord" => Function::Pure(Game::ord),
+    "ord" => Function::Constant(Game::ord),
     "string_length" => Function::Constant(Game::string_length),
     "string_byte_length" => Function::Pure(Game::string_byte_length),
     "string_byte_at" => Function::Pure(Game::string_byte_at),
@@ -1578,23 +1578,23 @@ pub const FUNCTIONS: phf::OrderedMap<&'static str, Function> = phf_ordered_map! 
     "external_free" => Function::Engine(Game::external_free),
     "get_function_address" => Function::Pure(Game::get_function_address),
     "external_define0" => Function::Engine(Game::external_define0),
-    "external_call0" => Function::Engine(Game::external_call0),
+    "external_call0" => Function::Runtime(Game::external_call0),
     "external_define1" => Function::Engine(Game::external_define1),
-    "external_call1" => Function::Engine(Game::external_call1),
+    "external_call1" => Function::Runtime(Game::external_call1),
     "external_define2" => Function::Engine(Game::external_define2),
-    "external_call2" => Function::Engine(Game::external_call2),
+    "external_call2" => Function::Runtime(Game::external_call2),
     "external_define3" => Function::Engine(Game::external_define3),
-    "external_call3" => Function::Engine(Game::external_call3),
+    "external_call3" => Function::Runtime(Game::external_call3),
     "external_define4" => Function::Engine(Game::external_define4),
-    "external_call4" => Function::Engine(Game::external_call4),
+    "external_call4" => Function::Runtime(Game::external_call4),
     "external_define5" => Function::Engine(Game::external_define5),
-    "external_call5" => Function::Engine(Game::external_call5),
+    "external_call5" => Function::Runtime(Game::external_call5),
     "external_define6" => Function::Engine(Game::external_define6),
-    "external_call6" => Function::Engine(Game::external_call6),
+    "external_call6" => Function::Runtime(Game::external_call6),
     "external_define7" => Function::Engine(Game::external_define7),
-    "external_call7" => Function::Engine(Game::external_call7),
+    "external_call7" => Function::Runtime(Game::external_call7),
     "external_define8" => Function::Engine(Game::external_define8),
-    "external_call8" => Function::Engine(Game::external_call8),
+    "external_call8" => Function::Runtime(Game::external_call8),
     "execute_string" => Function::Runtime(Game::execute_string),
     "execute_file" => Function::Runtime(Game::execute_file),
     "window_handle" => Function::Constant(Game::window_handle),
@@ -2139,8 +2139,9 @@ pub const FUNCTIONS: phf::OrderedMap<&'static str, Function> = phf_ordered_map! 
 };
 
 #[inline(always)]
-pub fn find_function_by_address<T>(func: &gml::FunctionPtr<T>) -> Option<(usize, &str)> {
+pub fn find_function_by_address<T: gml::FunctionTryFromEnum>(func: &gml::FunctionPtr<T>) -> Option<(usize, &str)> {
+    // gm8player: upstream compares with the address of the pointer itself, which finds nothing
     FUNCTIONS.entries().enumerate()
-        .find(|(_, (_, &v))| v.addr() == std::ptr::from_ref(&func.0) as *const ())
+        .find(|(_, (_, &v))| v.addr() == func.0.addr())
         .map(|(i, (&k, _))| (i, k))
 }

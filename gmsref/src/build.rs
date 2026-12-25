@@ -2,12 +2,13 @@
 //! and the lines after them are its code (or a sprite's pixels).
 //!
 //! ```text
-//! @sprite NAME WIDTH HEIGHT ORIGIN_X ORIGIN_Y [precise]   then rows of '#' and '.', frames split by "---"
+//! @sprite NAME WIDTH HEIGHT ORIGIN_X ORIGIN_Y [precise]   then rows of '#' (white), '.' (see-through) and letters for
+//!                       other colours (see `pixel_colour`), frames split by "---"
 //! @sound NAME SECONDS
 //! @script NAME
 //! @object NAME [depth=N] [sprite=NAME] [parent=NAME] [persistent] [solid] [invisible]
 //! @event EVENT          code for the last object; EVENT is create, step, step_begin, alarm0, collision:OBJ, ...
-//! @room NAME [width=N] [height=N] [speed=N] [persistent]
+//! @room NAME [width=N] [height=N] [speed=N] [persistent] [view_width=N view_height=N]   the last two make it use views
 //! @code                 the last room's creation code
 //! @inst OBJECT X Y      an instance in the last room; the code after it is its creation code
 //! ```
@@ -82,6 +83,9 @@ fn constants() -> HashMap<String, f64> {
         ("c_white", 16777215.0),
         ("c_black", 0.0),
         ("c_red", 255.0),
+        ("c_lime", 65280.0),
+        ("c_blue", 16711680.0),
+        ("c_yellow", 65535.0),
         ("vk_nokey", 0.0),
         ("vk_anykey", 1.0),
         ("vk_enter", 13.0),
@@ -144,8 +148,10 @@ fn event(name: &str, objects: &HashMap<String, i32>) -> Result<(u32, u32), Strin
         "room_start" => Some((7, 4)),
         "room_end" => Some((7, 5)),
         "animation_end" => Some((7, 7)),
+        "path_end" => Some((7, 8)),
         "draw" => Some((8, 0)),
         "draw_gui" => Some((8, 64)),
+        "draw_gui_end" => Some((8, 75)),
         "draw_begin" => Some((8, 72)),
         "draw_end" => Some((8, 73)),
         "draw_pre" => Some((8, 76)),
@@ -175,6 +181,31 @@ fn event(name: &str, objects: &HashMap<String, i32>) -> Result<(u32, u32), Strin
     }
     Err(format!("unknown event {}", name))
 }
+
+/// What a character in a sprite's rows stands for, or None if it isn't part of the mask
+fn pixel_colour(c: char) -> Option<[u8; 4]> {
+    let [r, g, b] = match c {
+        '#' => [255, 255, 255],
+        'r' => [255, 0, 0],
+        'g' => [0, 255, 0],
+        'b' => [0, 0, 255],
+        'c' => [0, 255, 255],
+        'm' => [255, 0, 255],
+        'y' => [255, 255, 0],
+        'k' => [0, 0, 0],
+        'a' => [128, 128, 128],
+        'o' => [255, 128, 0],
+        'p' => [128, 0, 255],
+        't' => [0, 128, 128],
+        'n' => [128, 64, 0],
+        'v' => [128, 255, 128],
+        _ => return None,
+    };
+    Some([r, g, b, 255])
+}
+
+/// How many pixels around each frame on the texture page repeat its edge, as the IDE makes them
+const PAGE_BORDER: u32 = 2;
 
 const EVENT_NAMES: [&str; 13] = [
     "Create", "Destroy", "Alarm", "Step", "Collision", "Keyboard", "Mouse", "Other", "Draw", "KeyPress", "KeyRelease",
@@ -360,6 +391,10 @@ pub fn build(source: &str, game_name: &str) -> Result<Vec<u8>, String> {
             height: option("height", 240)?,
             speed: option("speed", 60)?,
             persistent: room.options.contains_key("persistent"),
+            view: match room.options.contains_key("view_width") {
+                true => Some((option("view_width", 0)? as i32, option("view_height", 240)? as i32)),
+                false => None,
+            },
             colour: 0x404040,
             creation_code,
             instances,
@@ -367,15 +402,20 @@ pub fn build(source: &str, game_name: &str) -> Result<Vec<u8>, String> {
     }
     drop(add_code);
 
-    // Sprites: every frame side by side on one texture page, white where the mask is set. The page's sides are powers
-    // of two, as the IDE makes them.
-    let page_width: u32 =
-        sprites.iter().map(|s| s.width * s.frames.len() as u32).sum::<u32>().max(1).next_power_of_two();
-    let page_height: u32 = sprites.iter().map(|s| s.height).max().unwrap_or(1).max(1).next_power_of_two();
+    // Sprites: every frame side by side on one texture page, each with its edges repeated around it. The page's sides
+    // are powers of two, as the IDE makes them.
+    let page_width: u32 = sprites
+        .iter()
+        .map(|s| (s.width + 2 * PAGE_BORDER) * s.frames.len() as u32)
+        .sum::<u32>()
+        .max(1)
+        .next_power_of_two();
+    let page_height: u32 =
+        (sprites.iter().map(|s| s.height).max().unwrap_or(1) + 2 * PAGE_BORDER).next_power_of_two();
     let mut page = vec![0u8; (page_width * page_height * 4) as usize];
     let mut texture_items = Vec::new();
     let mut game_sprites = Vec::new();
-    let mut left = 0;
+    let mut left = PAGE_BORDER;
     for s in &sprites {
         let mut frames = Vec::new();
         let mut masks = Vec::new();
@@ -386,12 +426,17 @@ pub fn build(source: &str, game_name: &str) -> Result<Vec<u8>, String> {
             }
             let stride = (s.width as usize + 7) / 8;
             let mut mask = vec![0u8; stride * s.height as usize];
+            // Where a pixel of the frame, or of the border around it, is on the page
+            let at = |x: i32, y: i32| {
+                let (x, y) = (left as i32 + x, PAGE_BORDER as i32 + y);
+                (y as usize * page_width as usize + x as usize) * 4
+            };
             for (y, row) in rows.iter().enumerate() {
                 for (x, c) in row.chars().enumerate() {
-                    if c == '#' {
+                    if let Some(colour) = pixel_colour(c) {
                         mask[y * stride + x / 8] |= 0x80 >> (x % 8);
-                        let at = ((y as u32 * page_width + left + x as u32) * 4) as usize;
-                        page[at..at + 4].copy_from_slice(&[255, 255, 255, 255]);
+                        let to = at(x as i32, y as i32);
+                        page[to..to + 4].copy_from_slice(&colour);
                         bbox[0] = bbox[0].min(x as i32);
                         bbox[1] = bbox[1].max(x as i32);
                         bbox[2] = bbox[2].max(y as i32);
@@ -399,14 +444,21 @@ pub fn build(source: &str, game_name: &str) -> Result<Vec<u8>, String> {
                     }
                 }
             }
+            let (width, height, border) = (s.width as i32, s.height as i32, PAGE_BORDER as i32);
+            for y in -border..height + border {
+                for x in -border..width + border {
+                    let from = at(x.clamp(0, width - 1), y.clamp(0, height - 1));
+                    page.copy_within(from..from + 4, at(x, y));
+                }
+            }
             frames.push(texture_items.len());
             texture_items.push(write::TextureItem {
-                source: [left as u16, 0, s.width as u16, s.height as u16],
+                source: [left as u16, PAGE_BORDER as u16, s.width as u16, s.height as u16],
                 target: [0, 0, s.width as u16, s.height as u16],
                 bound: [s.width as u16, s.height as u16],
                 page: 0,
             });
-            left += s.width;
+            left += s.width + 2 * PAGE_BORDER;
             masks.push(mask);
         }
         if bbox[0] == i32::MAX {

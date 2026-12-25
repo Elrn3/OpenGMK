@@ -198,6 +198,7 @@ impl PlatformImpl {
     /// again in its new place and shown with `show_paused`, and drawn once more before this is called again.
     pub unsafe fn swap_buffers(&mut self) -> bool {
         let mut state = android::surface();
+        let mut waited = false;
         loop {
             if state.generation != self.generation {
                 self.switch_surface(&mut state);
@@ -207,11 +208,15 @@ impl PlatformImpl {
                     return false
                 }
                 state = android::wait_surface_change(state, None);
+                waited = true;
                 continue
             }
             break
         }
         drop(state);
+        if waited {
+            crate::report::waited();
+        }
         self.show_paused();
         true
     }

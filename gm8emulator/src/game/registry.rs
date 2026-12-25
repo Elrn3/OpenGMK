@@ -28,9 +28,11 @@ struct Registry {
     file: Option<PathBuf>,
     loaded: bool,
     values: BTreeMap<(i32, Vec<u8>, Vec<u8>), (Vec<u8>, Vec<u8>, Entry)>,
+    at_start: Option<Vec<u8>>,
 }
 
-static REGISTRY: Mutex<Registry> = Mutex::new(Registry { file: None, loaded: false, values: BTreeMap::new() });
+static REGISTRY: Mutex<Registry> =
+    Mutex::new(Registry { file: None, loaded: false, values: BTreeMap::new(), at_start: None });
 
 /// The root that registry_set_root chose for the `_ext` functions: 0 HKEY_CURRENT_USER, 1 HKEY_LOCAL_MACHINE,
 /// 2 HKEY_CLASSES_ROOT, 3 HKEY_USERS
@@ -44,6 +46,11 @@ pub fn set_file(path: PathBuf) {
         registry.values.clear();
     }
     ROOT.store(0, Ordering::Relaxed);
+}
+
+/// What the registry's file had in it when the game first used the registry, for bug reports (see report.rs)
+pub fn at_start() -> Option<Vec<u8>> {
+    REGISTRY.lock().ok()?.at_start.clone()
 }
 
 pub fn set_root(root: i32) {
@@ -120,6 +127,7 @@ impl Registry {
         }
         self.loaded = true;
         let Some(data) = self.file.as_ref().and_then(|f| std::fs::read(f).ok()) else { return };
+        self.at_start = Some(data.clone());
         for line in data.split(|&b| b == b'\n') {
             let fields = line.split(|&b| b == b'\t').map(unescape).collect::<Vec<_>>();
             let [root, key, name, kind, value] = fields.as_slice() else { continue };

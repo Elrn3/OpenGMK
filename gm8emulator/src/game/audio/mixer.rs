@@ -1,4 +1,4 @@
-use super::SoundParams;
+use super::{effects::Unit, SoundParams};
 use std::sync::{
     atomic::{AtomicU32, Ordering},
     mpsc::{self, Receiver, Sender},
@@ -8,6 +8,9 @@ use udon::source::{ChannelCount, Sample, SampleRate, Source};
 
 const INIT_CAPACITY: usize = 16;
 
+/// Groups of external sounds that effects can be put on. The first one is what the others go through.
+pub const BUSES: usize = 5;
+
 /// An audio mixer compatible with udon and based on udon's built-in Mixer type, but designed specifically for GM8.
 pub struct Mixer {
     channels: ChannelCount,
@@ -16,10 +19,34 @@ pub struct Mixer {
     exclusive_source: Option<(Box<dyn Source + Send + 'static>, i32)>,
     /// Sounds played for DLL re-implementations (supersound.dll). GM's sound functions and the global volume
     /// don't touch them. They must already be at the mixer's sample rate and channel count.
-    external: Vec<(Box<dyn Source + Send + 'static>, u64)>,
+    external: Vec<External>,
+    buses: [Bus; BUSES],
     global_volume: Arc<AtomicU32>,
     input_buffer: Vec<Sample>,
     receiver: Receiver<Command>,
+}
+
+struct External {
+    source: Box<dyn Source + Send + 'static>,
+    id: u64,
+    /// The bus it goes through, or `None` for straight to the output
+    bus: Option<usize>,
+    effects: Vec<(u32, Unit)>,
+}
+
+#[derive(Default)]
+struct Bus {
+    effects: Vec<(u32, Unit)>,
+    /// What goes into the effects (only used if there are any)
+    buffer: Vec<Sample>,
+}
+
+/// Where an effect is put
+#[derive(Clone, Copy, Debug)]
+pub enum Place {
+    Bus(usize),
+    /// On one external sound; the effect ends with it
+    External(u64),
 }
 
 enum Command {
@@ -27,8 +54,10 @@ enum Command {
     AddExclusive { source: Box<dyn Source + Send + 'static>, id: i32 },
     Stop(i32),
     StopAll,
-    AddExternal { source: Box<dyn Source + Send + 'static>, id: u64 },
+    AddExternal(External),
     StopExternal(u64),
+    AddEffect { place: Place, unit: Unit, id: u32 },
+    RemoveEffect(u32),
 }
 
 /// Returned from Mixer::new(), and permanently associated with the Mixer created alongside it.
@@ -54,12 +83,25 @@ impl Mixer {
                 sources: Vec::with_capacity(INIT_CAPACITY),
                 exclusive_source: None,
                 external: Vec::new(),
+                buses: Default::default(),
                 global_volume,
                 input_buffer: Vec::new(),
                 receiver,
             },
             MixerHandle(sender),
         )
+    }
+}
+
+impl Bus {
+    /// Runs the effects and adds the result to `out`.
+    fn play(&mut self, channels: usize, out: &mut [Sample]) {
+        for (_, effect) in &mut self.effects {
+            effect.process(&mut self.buffer, channels);
+        }
+        for (in_sample, out_sample) in self.buffer.iter().zip(out) {
+            *out_sample += in_sample;
+        }
     }
 }
 
@@ -82,8 +124,23 @@ impl Source for Mixer {
                     self.sources.clear();
                     self.exclusive_source = None;
                 },
-                Command::AddExternal { source, id } => self.external.push((source, id)),
-                Command::StopExternal(id) => self.external.retain(|(_, x)| *x != id),
+                Command::AddExternal(external) => self.external.push(external),
+                Command::StopExternal(id) => self.external.retain(|x| x.id != id),
+                Command::AddEffect { place, unit, id } => {
+                    let effects = match place {
+                        Place::Bus(bus) => self.buses.get_mut(bus).map(|bus| &mut bus.effects),
+                        Place::External(id) => self.external.iter_mut().find(|x| x.id == id).map(|x| &mut x.effects),
+                    };
+                    if let Some(effects) = effects {
+                        effects.push((id, unit));
+                    }
+                },
+                Command::RemoveEffect(id) => {
+                    let buses = self.buses.iter_mut().map(|bus| &mut bus.effects);
+                    for effects in buses.chain(self.external.iter_mut().map(|x| &mut x.effects)) {
+                        effects.retain(|(x, _)| *x != id);
+                    }
+                },
             }
         }
 
@@ -112,15 +169,44 @@ impl Source for Mixer {
             count == input_buffer.len()
         });
 
-        RetainMut::retain_mut(&mut self.external, |(source, _)| {
-            let count = source.write_samples(input_buffer);
+        let channels = usize::from(self.channels.get());
+        let (master, groups) = self.buses.split_first_mut().unwrap();
+        for bus in groups.iter_mut().chain([&mut *master]).filter(|bus| !bus.effects.is_empty()) {
+            bus.buffer.clear();
+            bus.buffer.resize(buffer.len(), 0.0);
+        }
 
-            for (in_sample, out_sample) in input_buffer.iter().take(count).copied().zip(buffer.iter_mut()) {
+        RetainMut::retain_mut(&mut self.external, |external| {
+            let count = external.source.write_samples(input_buffer);
+            let samples = &mut input_buffer[..count];
+            for (_, effect) in &mut external.effects {
+                effect.process(samples, channels);
+            }
+
+            // Buses without effects are left out
+            let group = external.bus.and_then(|bus| groups.get_mut(bus.checked_sub(1)?));
+            let out = match group.filter(|bus| !bus.effects.is_empty()) {
+                Some(bus) => &mut bus.buffer[..],
+                None if external.bus.is_some() && !master.effects.is_empty() => &mut master.buffer[..],
+                None => &mut *buffer,
+            };
+            for (in_sample, out_sample) in samples.iter().zip(out) {
                 *out_sample += in_sample;
             }
 
             count == input_buffer.len()
         });
+
+        // An echo goes on after the sounds have ended, so effects always run
+        for bus in groups.iter_mut().filter(|bus| !bus.effects.is_empty()) {
+            let out = if master.effects.is_empty() { &mut *buffer } else { &mut master.buffer[..] };
+            bus.play(channels, out);
+        }
+        if !master.effects.is_empty() {
+            master.play(channels, buffer);
+        }
+
+        crate::report::set_voices(self.sources.len(), self.exclusive_source.is_some(), self.external.len());
 
         buffer.len()
     }
@@ -162,15 +248,31 @@ impl MixerHandle {
         self.0.send(Command::StopAll).map_err(|_| Error::SendError)
     }
 
-    /// Adds an external sound (see `Mixer::external`)
-    pub fn add_external(&self, source: impl Source + Send + 'static, id: u64) -> Result<(), Error> {
-        let command = Command::AddExternal { source: Box::new(source), id };
-        self.0.send(command).map_err(|_| Error::SendError)
+    /// Adds an external sound (see `Mixer::external`) that goes through some effects and then a bus
+    pub fn add_external(
+        &self,
+        source: impl Source + Send + 'static,
+        id: u64,
+        bus: Option<usize>,
+        effects: Vec<(u32, Unit)>,
+    ) -> Result<(), Error> {
+        let external = External { source: Box::new(source), id, bus, effects };
+        self.0.send(Command::AddExternal(external)).map_err(|_| Error::SendError)
     }
 
     /// Stops an external sound
     pub fn stop_external(&self, id: u64) -> Result<(), Error> {
         self.0.send(Command::StopExternal(id)).map_err(|_| Error::SendError)
+    }
+
+    /// Adds an effect after the ones that are already in a place
+    pub fn add_effect(&self, place: Place, unit: Unit, id: u32) -> Result<(), Error> {
+        self.0.send(Command::AddEffect { place, unit, id }).map_err(|_| Error::SendError)
+    }
+
+    /// Removes the effect with a certain ID
+    pub fn remove_effect(&self, id: u32) -> Result<(), Error> {
+        self.0.send(Command::RemoveEffect(id)).map_err(|_| Error::SendError)
     }
 }
 

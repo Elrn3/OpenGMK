@@ -17,15 +17,18 @@
 //! supersound.dll (also seen as ssound.dll)
 //!   SS_* music functions             Re-implemented in game/audio/supersound.rs (OGG/WAV playback).
 //! GMFMODSimple.dll
-//!   FMOD* sound/music functions      Re-implemented in game/audio/gmfmod.rs (OGG/WAV/MP3 playback).
+//!   FMOD* sound/music functions      Re-implemented in game/audio/gmfmod.rs (OGG/WAV/MP3/MIDI/MOD/XM playback and
+//!                                    effects). Also GameMaker 8.2's gm82snd.dll.
 
 use crate::{
     game::{
-        audio::{gmfmod::GmFmod, supersound::atoi},
+        audio::{find_file, gmfmod::GmFmod, supersound::atoi},
         Game,
     },
     gml::{self, file, Function, Value},
+    report,
 };
+
 /// The file name part of a DLL path. Games write paths with Windows separators (`\`), which
 /// `std::path::Path` doesn't split on outside Windows, so both separators are handled here.
 pub fn dll_file_name(dll: &str) -> &str {
@@ -43,15 +46,57 @@ pub fn lookup(dll: &str, sym: &str) -> Option<Function> {
         ("cleanmem.dll", "halo_shg_clean") => Function::Pure(cleanmem_clean),
         ("cleanmem.dll", "halo_shg_get_mem") => Function::Pure(cleanmem_get_mem),
         ("supersound.dll" | "ssound.dll", sym) => return supersound(sym),
-        ("gmfmodsimple.dll", sym) => return gmfmod(sym),
+        // GameMaker 8.2's sound extension has all of GMFMODSimple's functions, in a DLL of another name
+        ("gmfmodsimple.dll" | "gm82snd.dll", sym) => return fmod_effect(dll, sym).or_else(|| gmfmod(sym)),
         _ => return None,
     };
     Some(function)
 }
 
-/// GMFMODSimple.dll: every argument is a real, except FMODSoundAdd's file name; every result is a real except
-/// FMODGetErrorString's. Functions not listed here (effects, spectrum snapshots, recording, encryption, some 3D
-/// queries) keep the silent stand-in, which returns 0.
+/// Whether the FMOD Ex that belongs to a GMFMODSimple.dll numbers its effects the old way (see effects.rs): 0.4.28 does,
+/// 0.4.44 doesn't. GMFMODSimple.dll itself was made for the old one.
+fn has_old_fmod(dll: &str) -> bool {
+    let folder = &dll[..dll.len() - dll_file_name(dll).len()];
+    let Some(library) = find_file(&format!("{}fmodex.dll", folder)).or_else(|| find_file("fmodex.dll")) else {
+        return true
+    };
+    let Ok(library) = std::fs::read(library) else { return true };
+    // The version is in the resources, after a signature and the version of this structure
+    let version = library.windows(16).find(|w| w[..8] == [0xBD, 0x04, 0xEF, 0xFE, 0, 0, 1, 0]).map(|w| {
+        let word = |i: usize| u16::from_le_bytes([w[i], w[i + 1]]);
+        (word(10), word(8), word(14))
+    });
+    version.map_or(true, |version| version < (0, 4, 30))
+}
+
+/// The functions that take the number of an effect, which depends on the version of FMOD Ex
+fn fmod_effect(dll: &str, sym: &str) -> Option<Function> {
+    let functions: [fn(&mut Game, &[Value]) -> gml::Result<Value>; 2] = match sym {
+        "FMODInstanceAddEffect" => [
+            |game, a| Ok(game.audio.gmfmod.instance_add_effect(arg_real(a, 0), arg_real(a, 1), false).into()),
+            |game, a| Ok(game.audio.gmfmod.instance_add_effect(arg_real(a, 0), arg_real(a, 1), true).into()),
+        ],
+        "FMODGroupAddEffect" => [
+            |game, a| Ok(game.audio.gmfmod.group_add_effect(arg_real(a, 0), arg_real(a, 1), false).into()),
+            |game, a| Ok(game.audio.gmfmod.group_add_effect(arg_real(a, 0), arg_real(a, 1), true).into()),
+        ],
+        "FMODSoundAddEffect" => [
+            |game, a| {
+                Ok(game.audio.gmfmod.sound_add_effect(arg_real(a, 0), arg_real(a, 1), arg_real(a, 2), false).into())
+            },
+            |game, a| {
+                Ok(game.audio.gmfmod.sound_add_effect(arg_real(a, 0), arg_real(a, 1), arg_real(a, 2), true).into())
+            },
+        ],
+        _ => return None,
+    };
+    let old = dll_file_name(dll).eq_ignore_ascii_case("gmfmodsimple.dll") && has_old_fmod(dll);
+    Some(Function::Engine(functions[usize::from(old)]))
+}
+
+/// GMFMODSimple.dll: every argument is a real, except for file names, passwords and places for text; every result is a
+/// real except FMODGetErrorString's. Functions not listed here (spectrum snapshots, some 3D queries) keep the silent
+/// stand-in, which returns 0.
 fn gmfmod(sym: &str) -> Option<Function> {
     fn r(args: &[Value], i: usize) -> f64 {
         arg_real(args, i)
@@ -63,7 +108,9 @@ fn gmfmod(sym: &str) -> Option<Function> {
         "FMODUpdate" => |game, _| Ok(game.audio.gmfmod.update().into()),
         "FMODGetLastError" => |game, _| Ok(game.audio.gmfmod.last_error().into()),
         "FMODGetErrorString" => |_, args| Ok(GmFmod::error_string(r(args, 0)).to_string().into()),
-        "FMODGetNumInstances" => |game, _| Ok(game.audio.gmfmod.num_instances().into()),
+        "FMODGetNumInstances" => {
+            |game, _| Ok(report::live("FMODGetNumInstances", 0, game.audio.gmfmod.num_instances()).into())
+        },
         "FMODListenerSetNumber"
         | "FMODListenerSet3dPosition"
         | "FMODListenerSet3dPositionEx"
@@ -105,12 +152,62 @@ fn gmfmod(sym: &str) -> Option<Function> {
         "FMODSoundIsStreamed" => |game, args| Ok(game.audio.gmfmod.sound_is_streamed(r(args, 0)).into()),
         "FMODSoundIs3d" => |game, args| Ok(game.audio.gmfmod.sound_is_3d(r(args, 0)).into()),
         "FMODSoundGetNumChannels" => |game, args| Ok(game.audio.gmfmod.sound_get_num_channels(r(args, 0)).into()),
+        "FMODSoundSetEffects" => {
+            |game, args| Ok(game.audio.gmfmod.sound_set_effects(r(args, 0), r(args, 1)).into())
+        },
+        "FMODSoundGetMusicNumChannels" => {
+            |game, args| Ok(game.audio.gmfmod.sound_get_music_num_channels(r(args, 0)).into())
+        },
+        "FMODSoundGetMusicChannelVolume" => {
+            |game, args| Ok(game.audio.gmfmod.sound_get_music_channel_volume(r(args, 0), r(args, 1)).into())
+        },
+        "FMODSoundSetMusicChannelVolume" => |game, args| {
+            Ok(game.audio.gmfmod.sound_set_music_channel_volume(r(args, 0), r(args, 1), r(args, 2)).into())
+        },
+        "FMODSetPassword" => |game, args| Ok(game.audio.gmfmod.set_password(arg_bytes(args, 0)).into()),
+        "FMODEncryptFile" => |game, args| {
+            let (from, to) = (arg_path(game, args, 0), arg_path(game, args, 1));
+            Ok(GmFmod::encrypt_file(&from, &to, arg_bytes(args, 2)).into())
+        },
+        // There's never a microphone, and tags aren't read
+        "FMODCreateSoundFromMicInput" | "FMODRecordStart" | "FMODRecordStop" | "FMODGetTagName" | "FMODGetTagData" => {
+            |_, _| Ok(0.0.into())
+        },
+        "FMODInstanceGetNextTag" => |game, args| Ok(game.audio.gmfmod.instance_nothing(r(args, 0)).into()),
+        // Effects (see also fmod_effect)
+        "FMODEffectFree" => |game, args| Ok(game.audio.gmfmod.effect_free(r(args, 0)).into()),
+        "FMODEffectSetActive" => {
+            |game, args| Ok(game.audio.gmfmod.effect_set_active(r(args, 0), r(args, 1)).into())
+        },
+        "FMODEffectGetActive" => |game, args| Ok(game.audio.gmfmod.effect_get_active(r(args, 0)).into()),
+        "FMODEffectSetBypass" => {
+            |game, args| Ok(game.audio.gmfmod.effect_set_bypass(r(args, 0), r(args, 1)).into())
+        },
+        "FMODEffectGetBypass" => |game, args| Ok(game.audio.gmfmod.effect_get_bypass(r(args, 0)).into()),
+        "FMODEffectReset" => |game, args| Ok(game.audio.gmfmod.effect_reset(r(args, 0)).into()),
+        "FMODEffectGetNumParams" => |game, args| Ok(game.audio.gmfmod.effect_num_params(r(args, 0)).into()),
+        "FMODEffectGetParamValue" => {
+            |game, args| Ok(game.audio.gmfmod.effect_get_param(r(args, 0), r(args, 1)).into())
+        },
+        "FMODEffectSetParamValue" => {
+            |game, args| Ok(game.audio.gmfmod.effect_set_param(r(args, 0), r(args, 1), r(args, 2)).into())
+        },
+        "FMODEffectGetParamMin" => {
+            |game, args| Ok(game.audio.gmfmod.effect_param_limit(r(args, 0), r(args, 1), false).into())
+        },
+        "FMODEffectGetParamMax" => {
+            |game, args| Ok(game.audio.gmfmod.effect_param_limit(r(args, 0), r(args, 1), true).into())
+        },
         "FMODSoundAsyncReady" | "FMODSoundSet3dMinMaxDistance" | "FMODSoundSet3dCone" | "FMODSoundSet3dDopplerMax" => {
             |game, args| Ok(game.audio.gmfmod.sound_accept(r(args, 0)).into())
         },
         // Instances
         "FMODInstanceStop" => |game, args| Ok(game.audio.gmfmod.instance_stop(r(args, 0)).into()),
-        "FMODInstanceIsPlaying" => |game, args| Ok(game.audio.gmfmod.instance_is_playing(r(args, 0)).into()),
+        "FMODInstanceIsPlaying" => |game, args| {
+            let instance = r(args, 0);
+            let playing = game.audio.gmfmod.instance_is_playing(instance);
+            Ok(report::live("FMODInstanceIsPlaying", instance as i64, playing).into())
+        },
         "FMODInstanceSetPaused" => {
             |game, args| Ok(game.audio.gmfmod.instance_set_paused(r(args, 0), r(args, 1)).into())
         },
@@ -133,7 +230,11 @@ fn gmfmod(sym: &str) -> Option<Function> {
             |game, args| Ok(game.audio.gmfmod.instance_set_pitch(r(args, 0), r(args, 1)).into())
         },
         "FMODInstanceGetPitch" => |game, args| Ok(game.audio.gmfmod.instance_get_pitch(r(args, 0)).into()),
-        "FMODInstanceGetPosition" => |game, args| Ok(game.audio.gmfmod.instance_get_position(r(args, 0)).into()),
+        "FMODInstanceGetPosition" => |game, args| {
+            let instance = r(args, 0);
+            let position = game.audio.gmfmod.instance_get_position(instance);
+            Ok(report::live("FMODInstanceGetPosition", instance as i64, position).into())
+        },
         "FMODInstanceSetPosition" => {
             |game, args| Ok(game.audio.gmfmod.instance_set_position(r(args, 0), r(args, 1)).into())
         },
@@ -183,6 +284,11 @@ fn gmfmod(sym: &str) -> Option<Function> {
 
 /// supersound.dll: every argument is a string holding a number (the first one a handle), except SS_LoadSound's
 /// file name. A real passed where the DLL wants a string arrives as "" (as with real DLLs), which reads as 0.
+/// A whole number that depends on where the sound is by now (see report.rs), as supersound.dll gives it: as text
+fn live_number(question: &'static str, id: i64, text: &str) -> Value {
+    (report::live(question, id, text.parse().unwrap_or(-1.0)) as i64).to_string().into()
+}
+
 fn supersound(sym: &str) -> Option<Function> {
     fn number(args: &[Value], i: usize) -> i64 {
         atoi(arg_bytes(args, i))
@@ -200,10 +306,19 @@ fn supersound(sym: &str) -> Option<Function> {
         "SS_StopSound" => |game, args| Ok(game.audio.supersound.stop(number(args, 0)).into()),
         "SS_PauseSound" => |game, args| Ok(game.audio.supersound.pause(number(args, 0)).into()),
         "SS_ResumeSound" => |game, args| Ok(game.audio.supersound.resume(number(args, 0)).into()),
-        "SS_IsSoundPlaying" => |game, args| Ok(game.audio.supersound.is_playing(number(args, 0)).into()),
-        "SS_IsSoundLooping" => |game, args| Ok(game.audio.supersound.is_looping(number(args, 0)).into()),
+        "SS_IsSoundPlaying" => |game, args| {
+            let playing = game.audio.supersound.is_playing(number(args, 0));
+            Ok(live_number("SS_IsSoundPlaying", number(args, 0), playing))
+        },
+        "SS_IsSoundLooping" => |game, args| {
+            let looping = game.audio.supersound.is_looping(number(args, 0));
+            Ok(live_number("SS_IsSoundLooping", number(args, 0), looping))
+        },
         "SS_IsSoundPaused" => |game, args| Ok(game.audio.supersound.is_paused(number(args, 0)).into()),
-        "SS_GetSoundPosition" => |game, args| Ok(game.audio.supersound.position(number(args, 0)).into()),
+        "SS_GetSoundPosition" => |game, args| {
+            let position = game.audio.supersound.position(number(args, 0));
+            Ok(live_number("SS_GetSoundPosition", number(args, 0), &position))
+        },
         "SS_SetSoundPosition" => {
             |game, args| Ok(game.audio.supersound.set_position(number(args, 0), number(args, 1)).into())
         },

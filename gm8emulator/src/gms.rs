@@ -5,17 +5,21 @@
 //! paths map across directly. After the game is launched, `attach` points objects' events, timelines' moments, scripts
 //! and creation code at the game's bytecode, which vm.rs runs.
 
+pub mod actions;
 pub mod audio;
 pub mod buffer;
 pub mod random;
 pub mod maths;
 pub mod strings;
-mod case_table;
+
 pub mod collision;
+pub mod colours;
 pub mod ds;
 pub mod ini;
 pub mod formats;
 pub mod shaders;
+pub mod shapes;
+pub mod web;
 pub mod kernel;
 pub mod vm;
 
@@ -55,19 +59,18 @@ pub fn find_data(path: &std::path::Path, exe: &[u8]) -> Option<Vec<u8>> {
 pub enum Support {
     /// It runs
     Plays,
-    /// Built with YYC: its code was compiled into the exe instead of being bytecode, and can't run yet
+    /// Built with YYC: its code was compiled into the exe instead of being bytecode. That's for pc.rs.
     Yyc,
-    /// Made with GameMaker Studio 2 or later, whose bytecode isn't supported yet
+    /// Made with GameMaker Studio 2 or later, which isn't supported yet
     Newer,
     /// Made with an early version of GameMaker: Studio, whose bytecode isn't supported
     Older,
 }
 
-/// Whether the exe at `path` is a GameMaker: Studio game, and if so whether this can run it. Only the data's chunk
-/// headers are read: from data.win next to the exe, or from inside the exe.
-pub fn support(path: &std::path::Path, exe: &[u8]) -> Option<Support> {
-    let summary = path
-        .parent()
+/// Looks at the data of the GameMaker: Studio game whose exe is at `path`, without reading much of it: at data.win
+/// next to the exe, or in the exe itself. None if it isn't such a game.
+pub fn summary(path: &std::path::Path, exe: &[u8]) -> Option<gmsdata::Summary> {
+    path.parent()
         .and_then(|dir| std::fs::File::open(dir.join("data.win")).ok())
         .and_then(|file| gmsdata::summarize(&mut std::io::BufReader::new(file)))
         .or_else(|| {
@@ -75,11 +78,16 @@ pub fn support(path: &std::path::Path, exe: &[u8]) -> Option<Support> {
             let mut exe = std::io::Cursor::new(exe);
             exe.set_position(at as u64);
             gmsdata::summarize(&mut exe)
-        })?;
+        })
+}
+
+/// Whether the exe at `path` is a GameMaker: Studio game, and if so whether this can run it
+pub fn support(path: &std::path::Path, exe: &[u8]) -> Option<Support> {
+    let summary = summary(path, exe)?;
     Some(match summary.bytecode_version {
+        v if v > 16 || !summary.has_code && summary.major > 1 => Support::Newer,
         _ if !summary.has_code => Support::Yyc,
         15..=16 => Support::Plays,
-        v if v > 16 => Support::Newer,
         _ => Support::Older,
     })
 }
@@ -93,19 +101,26 @@ pub fn is_game(path: &std::path::Path, exe: &[u8]) -> bool {
 pub fn load(raw: Vec<u8>) -> Result<(GameAssets, GmsData), String> {
     let data = GmsData::parse(raw).map_err(|e| format!("failed to read the game's data: {}", e))?;
     if data.yyc {
-        // Without bytecode the game can't do anything; this will need YYC support
-        eprintln!("[gms] this game was built with YYC: its code is in the exe, which isn't supported yet");
+        // Its code is in the exe. Those for a 32-bit x86 processor are played by pc.rs.
+        return Err("this game was built with YYC for a processor that isn't supported".into())
     }
     let assets = to_assets(&data)?;
     Ok((assets, data))
 }
 
 /// Sets a launched game up to run its code: each object event, script and creation code becomes one instruction that
-/// runs the bytecode (see vm.rs). Call before the game starts running.
-pub fn attach(game: &mut Game, data: GmsData) -> Result<(), String> {
-    if data.yyc {
-        // A YYC game has no bytecode (its code was compiled into the exe): it stays without code for now
-        return Ok(())
+/// runs the bytecode (see vm.rs). `shapes` are the pictures of its particle shapes (see shapes.rs). Call before the game
+/// starts running.
+pub fn attach(game: &mut Game, data: GmsData, shapes: Option<Vec<Vec<u8>>>) -> Result<(), String> {
+    match shapes {
+        Some(shapes) => {
+            let (size, centre) = (shapes::SIZE as i32, shapes::SIZE as i32 / 2);
+            for (i, rgba) in shapes.into_iter().enumerate() {
+                let picture = game.renderer.upload_sprite(rgba.into_boxed_slice(), size, size, centre, centre)?;
+                game.particles.set_shape(i, picture);
+            }
+        },
+        None => eprintln!("[gms] the exe has no pictures of particle shapes: GameMaker 8's are used"),
     }
     let code_count = data.code.len();
     let code = |index: i32| -> Option<Rc<[Instruction]>> {
@@ -187,6 +202,8 @@ pub fn attach(game: &mut Game, data: GmsData) -> Result<(), String> {
     crate::instance::GMS_FLOATS.store(true, std::sync::atomic::Ordering::Relaxed);
     // and its keys work a little differently (see input.rs)
     game.input.gms = true;
+    // and it draws without GameMaker 8's half pixel (see render/opengl.rs)
+    game.renderer.set_studio(true);
     let audio = audio::Audio::new(game.audio.output());
     game.gms = Some(Box::new(vm::Runner::new(program, audio)));
     // and pairs its objects for collisions in its own way (see game.rs)
@@ -501,6 +518,7 @@ fn to_assets(data: &GmsData) -> Result<GameAssets, String> {
         included_files: Vec::new(),
         // GameMaker: Studio's strings are UTF-8, as in GM8.1
         version: GameVersion::GameMaker8_1,
+        is_gm82: false,
         dx_dll: Vec::new(),
         ico_file_raw: None,
         help_dialog: GameHelpDialog {

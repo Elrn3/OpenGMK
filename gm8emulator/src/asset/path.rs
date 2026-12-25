@@ -1,6 +1,9 @@
-use crate::{gml, math::Real};
+use crate::{gml, instance::stored, math::Real};
 use serde::{Deserialize, Serialize};
 
+// gm8player: GameMaker: Studio keeps all of a path's numbers as 32-bit floats, which is what `stored` makes of them.
+// That gives the lengths of the 7 paths in gmsref/reference.txt (group path9) and the 77 points on them that the real
+// runner gave.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Path {
     pub name: gml::String,
@@ -31,6 +34,13 @@ impl Path {
     /// Generates a new set of control nodes for this Path and updates its start, end and length
     pub fn update(&mut self) {
         self.control_nodes.clear(); // since you can dynamically add path points...
+        for point in &mut self.points {
+            *point = point.stored();
+        }
+        // ...and take them all away again (gm8player: these used to stay as they were)
+        self.length = 0.into();
+        self.start = Default::default();
+        self.end = Default::default();
         if self.curve {
             if let (Some(&first_point), Some(&last_point)) = (self.points.first(), self.points.last()) {
                 if !self.closed {
@@ -74,7 +84,7 @@ impl Path {
 
     fn push_control_node(&mut self, point: Point) {
         let distance = match self.control_nodes.last() {
-            Some(prev_node) => Real::from(point.distance(&prev_node.point)) + prev_node.distance,
+            Some(prev_node) => stored(Real::from(point.distance(&prev_node.point)) + prev_node.distance),
             None => Real::from(0.0),
         };
         if self.control_nodes.len() == 0 {
@@ -91,7 +101,8 @@ impl Path {
                 x: (point1.x + point2.x + point2.x + point3.x) / Real::from(4.0),
                 y: (point1.y + point2.y + point2.y + point3.y) / Real::from(4.0),
                 speed: (point1.speed + point2.speed + point2.speed + point3.speed) / Real::from(4.0),
-            };
+            }
+            .stored();
 
             if point1.distance(&point2) > Real::from(4.0) {
                 self.generate_smooth(precision - 1, point1, point1.halfway_between(&point2), point_avg);
@@ -126,7 +137,7 @@ impl Path {
                 bottom = point.y;
             }
         }
-        ((left + right) / Real::from(2), (top + bottom) / Real::from(2))
+        (stored((left + right) / Real::from(2)), stored((top + bottom) / Real::from(2)))
     }
 
     /// Returns a Point on the path at the given offset, where 0 is the beginning and 1 is the end
@@ -135,7 +146,7 @@ impl Path {
             [] => Point { x: Real::from(0.0), y: Real::from(0.0), speed: Real::from(0.0) },
             [node] => node.point,
             nodes => {
-                let distance = offset * self.length;
+                let distance = stored(stored(offset) * self.length);
                 if distance <= Real::from(0.0) {
                     // We're before or at the first control node, so just return that
                     self.start
@@ -151,6 +162,7 @@ impl Path {
                                 speed: (node_pair[1].point.speed - node_pair[0].point.speed) * lerp
                                     + node_pair[0].point.speed,
                             }
+                            .stored()
                         }
                     }
                     // We must be after the final control node, so return that
@@ -162,11 +174,16 @@ impl Path {
 }
 
 impl Point {
+    /// gm8player: the point as a path keeps it (see `stored`)
+    fn stored(&self) -> Self {
+        Self { x: stored(self.x), y: stored(self.y), speed: stored(self.speed) }
+    }
+
     // Gives the distance in pixels between this and the provided point
     pub fn distance(&self, other: &Self) -> Real {
         let xdist = other.x - self.x;
         let ydist = other.y - self.y;
-        (xdist * xdist + ydist * ydist).sqrt()
+        stored((xdist * xdist + ydist * ydist).sqrt())
     }
 
     // Creates a point which is halfway between this and another point
@@ -176,5 +193,6 @@ impl Point {
             y: (self.y + other.y) / Real::from(2.0),
             speed: (self.speed + other.speed) / Real::from(2.0),
         }
+        .stored()
     }
 }

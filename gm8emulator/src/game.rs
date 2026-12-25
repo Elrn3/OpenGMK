@@ -20,6 +20,7 @@ pub mod savestate;
 pub mod surface;
 pub mod transition;
 pub mod used_keys;
+pub mod user_folders;
 pub mod view;
 
 pub use background::Background;
@@ -46,7 +47,9 @@ use crate::{
     instance::{DummyFieldHolder, Instance, InstanceState},
     instancelist::{InstanceList, TileList},
     math::Real,
+    numbermap::{NumberMap, NumberSet},
     render::{atlas::AtlasBuilder, Renderer, RendererOptions, Scaling},
+    report,
     tile,
     types::{Colour, ID},
     util,
@@ -84,6 +87,13 @@ static DISPLAY_RECT: [AtomicI32; 4] = [AtomicI32::new(0), AtomicI32::new(0), Ato
 pub fn on_display(x: i32, y: i32) -> bool {
     let [left, top, w, h] = [0, 1, 2, 3].map(|i| DISPLAY_RECT[i].load(Ordering::Relaxed));
     w > 0 && h > 0 && x >= left && y >= top && x < left + w && y < top + h
+}
+
+/// Tells `on_display` where the game's picture is
+pub(crate) fn set_display_rect((left, top, w, h): (i32, i32, i32, i32)) {
+    for (slot, value) in DISPLAY_RECT.iter().zip([left, top, w, h]) {
+        slot.store(value, Ordering::Relaxed);
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -168,7 +178,7 @@ pub struct Game {
 
     pub constants: Vec<gml::Value>,
     pub globals: DummyFieldHolder,
-    pub globalvars: HashSet<usize>,
+    pub globalvars: NumberSet<usize>,
     pub game_start: bool,
 
     pub stacks: HandleList<ds::Stack>,
@@ -193,6 +203,8 @@ pub struct Game {
     pub auto_draw: bool,
     pub uninit_fields_are_zero: bool,
     pub uninit_args_are_zero: bool,
+    /// Those of the script that's running
+    pub arguments: gml::context::Arguments,
     pub swap_creation_events: bool,
     /// Whether runtime errors can be ignored, as in GM8, instead of always ending the game (see runtime_errors.rs).
     /// Front ends that just play games set this.
@@ -229,18 +241,25 @@ pub struct Game {
     pub gm_version: Version,
     pub open_ini: Option<(ini::Ini, gml::String)>, // keep the filename for writing
     pub open_file: Option<file::TextHandle>,       // for legacy file functions from GM <= 5.1
-    pub file_finder: Option<Box<dyn Iterator<Item = PathBuf>>>,
+    pub file_finder: Option<std::vec::IntoIter<String>>,
     pub clock: GameClock,
     pub parameters: Vec<String>,
     pub encoding: &'static Encoding,
 
     pub esc_close_game: bool,
+    /// gm8player: the text of the game information, and whether F1 shows it
+    pub information: String,
+    pub f1_help_menu: bool,
 
     pub play_type: PlayType,
     pub stored_events: VecDeque<replay::Event>,
 
     /// gm8player: what runs a GameMaker: Studio game's code (see gms/vm.rs)
     pub gms: Option<Box<crate::gms::vm::Runner>>,
+    /// gm8player: what GameMaker 8.2's extensions keep (see gm82.rs)
+    pub gm82: crate::gm82::State,
+    /// gm8player: whether the game was made with GameMaker 8.2. `gm_version` is 8.1 then.
+    pub is_gm82: bool,
     pub frame_limiter: bool, // whether to limit FPS of gameplay by room_speed
     pub frame_limit_at: usize, // on which frame to start limiting FPS
     pub ffmpeg_recorder: Option<Child>,
@@ -359,7 +378,7 @@ macro_rules! handle_scene_change {
 
 impl Game {
     pub fn launch(
-        assets: gm8exe::GameAssets,
+        mut assets: gm8exe::GameAssets,
         file_path: PathBuf,
         game_arguments: Vec<String>,
         temp_dir: Option<PathBuf>,
@@ -373,6 +392,7 @@ impl Game {
         // gm8player: GM8 keeps instance values as they are (see instance.rs), until a GameMaker: Studio game says otherwise
         crate::instance::GMS_FLOATS.store(false, std::sync::atomic::Ordering::Relaxed);
         crate::devtest::dump_gml(&assets);
+        crate::devtest::drop_events(&mut assets);
         // Parse file path
         let mut file_path2 = file_path.clone();
         file_path2.pop();
@@ -420,11 +440,13 @@ impl Game {
             rooms,
             scripts,
             settings,
+            help_dialog,
             sounds,
             sprites,
             timelines,
             triggers,
             version,
+            is_gm82,
             ..
         } = assets;
 
@@ -443,7 +465,12 @@ impl Game {
         };
         let room1_width = room1.width;
         let room1_height = room1.height;
-        let room1_speed = room1.speed;
+        // gm8player: a room without a speed runs at 30, or in GameMaker 8.2 at 1
+        let room_speed = |speed: u32| match speed as i32 {
+            i32::MIN..=0 => if is_gm82 { 1 } else { 30 },
+            _ => speed,
+        };
+        let room1_speed = room_speed(room1.speed);
         let room1_colour = room1.bg_colour.as_decimal().into();
         let room1_show_colour = room1.clear_screen;
         let room1_caption = String::from_utf8_lossy(room1.caption.0.as_ref()).into_owned();
@@ -717,6 +744,13 @@ impl Game {
         let default_font = asset::font::load_default_font(&mut atlases)?;
 
         let mut externals = external::ExternalManager::new(play_type == PlayType::Record);
+        externals.gm82 = crate::gm82::Versions::of(&extensions);
+        if externals.gm82.direct3d {
+            // Without it the game goes on, but without what only the extension can draw
+            if let Err(e) = renderer.direct3d().start() {
+                eprintln!("GameMaker 8.2's Direct3D extension can't be used: {}", e);
+            }
+        }
 
         // Code compiling starts here. The order in which things are compiled is important for
         // keeping savestates compatible. This isn't 100% accurate right now, but it's mostly right.
@@ -1114,7 +1148,7 @@ impl Game {
                         None => None,
                     });
                     o.map(|b| {
-                        let mut events: [HashMap<u32, Rc<RefCell<Tree>>>; 12] = std::default::Default::default();
+                        let mut events: [NumberMap<u32, Rc<RefCell<Tree>>>; 12] = std::default::Default::default();
                         for ((i, map), input) in events.iter_mut().enumerate().zip(b.events.iter()) {
                             map.reserve(input.len());
                             for (sub, actions) in input {
@@ -1142,8 +1176,8 @@ impl Game {
                             mask_index: b.mask_index,
                             parent_index: b.parent_index,
                             events,
-                            children: Rc::new(RefCell::new(HashSet::new())),
-                            parents: Rc::new(RefCell::new(HashSet::new())),
+                            children: Default::default(),
+                            parents: Default::default(),
                         }))
                     })
                     .transpose()
@@ -1191,7 +1225,7 @@ impl Game {
                         caption: b.caption.into(),
                         width,
                         height,
-                        speed: b.speed,
+                        speed: room_speed(b.speed),
                         persistent: b.persistent,
                         bg_colour: (b.bg_colour.r, b.bg_colour.g, b.bg_colour.b).into(),
                         clear_screen: b.clear_screen,
@@ -1252,6 +1286,7 @@ impl Game {
                                 follow_vborder: v.following.vborder,
                                 follow_hspeed: v.following.hspeed,
                                 follow_vspeed: v.following.vspeed,
+                                source_fraction: [0.0; 4],
                             })
                             .collect::<Vec<_>>()
                             .into(),
@@ -1352,7 +1387,7 @@ impl Game {
             user_transitions: HashMap::new(),
             constants: Vec::with_capacity(constants.len()),
             globals: DummyFieldHolder::new(),
-            globalvars: HashSet::new(),
+            globalvars: Default::default(),
             game_start: true,
             stacks: HandleList::new(),
             queues: HandleList::new(),
@@ -1377,6 +1412,7 @@ impl Game {
             last_tile_id,
             uninit_fields_are_zero: settings.zero_uninitialized_vars,
             uninit_args_are_zero: !settings.error_on_uninitialized_args,
+            arguments: Default::default(),
             swap_creation_events: settings.swap_creation_events,
             ignore_errors: false,
             abort_on_errors: settings.always_abort,
@@ -1408,6 +1444,8 @@ impl Game {
             parameters: game_arguments,
             encoding,
             esc_close_game: settings.esc_close_game,
+            information: gml::rtf::text(&help_dialog.info.0, encoding),
+            f1_help_menu: settings.f1_help_menu,
             score_capt_d: true,
             has_set_show_score: false,
             lives_capt_d: false,
@@ -1426,6 +1464,8 @@ impl Game {
             play_type,
             stored_events: VecDeque::new(),
             gms: None,
+            gm82: Default::default(),
+            is_gm82,
 
             // load_room sets this
             unscaled_width: 0,
@@ -1441,7 +1481,9 @@ impl Game {
             window_visible: true,
         };
 
-        game.temp_directory = game.encode_str_maybe(temp_directory.to_str().unwrap()).unwrap().into_owned().into();
+        // gm8player: a name in a Windows user's folder, which games look for their saves in (see user_folders.rs)
+        let temp_name = user_folders::set(program_directory.as_ref(), &temp_directory);
+        game.temp_directory = game.encode_str_maybe(&temp_name).unwrap().into_owned().into();
 
         // Evaluate constants
         for extension in extensions {
@@ -1614,6 +1656,7 @@ impl Game {
             self.unscaled_height = height;
             self.window_inner_size = (width, height);
             self.renderer.resize_framebuffer(width, height, false);
+            self.region_changed();
             let (width, height) = match self.scaling {
                 Scaling::Fixed(scale) => ((f64::from(width) * scale) as u32, (f64::from(height) * scale) as u32),
                 _ => (width, height),
@@ -1622,6 +1665,52 @@ impl Game {
                 self.window_inner_size = (width, height);
                 self.window.set_size((width as _, height as _));
             }
+        }
+    }
+
+    /// gm8player: how big the picture is that's drawn to. That's not always how big it's shown: rooms set both sizes,
+    /// but games can change them one by one.
+    pub fn back_buffer_size(&self) -> (u32, u32) {
+        self.renderer.direct3d_state().framebuffer_size()
+    }
+
+    /// Tells the renderer how big the picture is shown
+    pub fn region_changed(&mut self) {
+        let region = (self.unscaled_width, self.unscaled_height);
+        let same = region == self.back_buffer_size();
+        self.renderer.direct3d().set_region(Some(region).filter(|_| !same));
+    }
+
+    /// Changes how big the picture is that's drawn to, but not how big it's shown (GameMaker 8.2's
+    /// window_resize_buffer)
+    pub fn resize_back_buffer(&mut self, width: u32, height: u32) {
+        let limit = self.renderer.max_texture_size();
+        if width == 0 || height == 0 || width > limit || height > limit {
+            return
+        }
+        if self.back_buffer_size() != (width, height) {
+            self.renderer.resize_framebuffer(width, height, false);
+            self.region_changed();
+        }
+        // This starts Direct3D anew, with everything in view
+        self.renderer.direct3d().reset_states();
+        match self.surface_target.and_then(|id| self.surfaces.get(id)) {
+            Some(surface) => self.renderer.set_target(surface.atlas_ref),
+            None => self.renderer.reset_target(),
+        }
+    }
+
+    /// Makes the window big enough for the picture if that has a fixed scale, or exactly as big with `shrink`
+    pub fn fit_window(&mut self, shrink: bool) {
+        if let Scaling::Fixed(scale) = self.scaling {
+            let (width, height) = (self.unscaled_width, self.unscaled_height);
+            let (mut width, mut height) = ((f64::from(width) * scale) as u32, (f64::from(height) * scale) as u32);
+            if !shrink {
+                width = width.max(self.window_inner_size.0);
+                height = height.max(self.window_inner_size.1);
+            }
+            self.window_inner_size = (width, height);
+            self.window.set_size((width as _, height as _));
         }
     }
 
@@ -1752,7 +1841,10 @@ impl Game {
         // clearing input here breaks direct keyboard checks, so just step instead
         // self.input.keyboard_clear_all();
         // self.input.mouse_clear_all();
-        self.input.step();
+        // (GameMaker 8.2 can turn this off)
+        if self.gm82.core.clear_keys_between_rooms {
+            self.input.step();
+        }
         self.particles.effect_clear();
         self.cursor_sprite_frame = 0;
 
@@ -1821,7 +1913,9 @@ impl Game {
                 // Run this instance's room creation code
                 let mut new_context = Context::with_single_instance(*handle);
                 new_context.event_object = instance.object;
-                self.execute(&instance.creation.clone()?, &mut new_context)?;
+                self.run_creation_code(instance.creation.clone(), &mut new_context, |_| {
+                    format!("creation code of instance {} in room {}", instance.id, room.name)
+                })?;
 
                 if !self.swap_creation_events {
                     // Run create event for this instance
@@ -1843,7 +1937,7 @@ impl Game {
                 .instance_list
                 .insert_dummy(Instance::new_dummy(self.assets.objects.get_asset(0).map(|x| x.as_ref())));
             let mut new_context = Context::with_single_instance(dummy_instance);
-            self.execute(&room.creation_code?, &mut new_context)?;
+            self.run_creation_code(room.creation_code, &mut new_context, |_| format!("room {}", room.name))?;
             self.room.instance_list.remove_dummy(dummy_instance);
         }
 
@@ -1919,6 +2013,7 @@ impl Game {
                         }
                         transition(self, trans_surf_old, trans_surf_new, width as _, height as _, progress)?;
                         if self.play_type != PlayType::Record {
+                            let (width, height) = self.window_size();
                             self.renderer.present(width, height, self.scaling);
                             self.capture_recording_frame(&mut current_frame_time, TRANSITION_FRAMERATE);
                             let diff = current_time.elapsed();
@@ -1994,7 +2089,7 @@ impl Game {
 
     /// gm8player: runs one of the frame's events. In GameMaker: Studio, only instances that are already there when
     /// it begins run it (see instancelist.rs).
-    fn gms_phase(&mut self, run: fn(&mut Self) -> gml::Result<()>) -> gml::Result<()> {
+    pub fn gms_phase(&mut self, run: fn(&mut Self) -> gml::Result<()>) -> gml::Result<()> {
         let previous = self.room.instance_list.gms_begin_phase();
         let result = run(self);
         self.room.instance_list.gms_end_phase(previous);
@@ -2031,16 +2126,30 @@ impl Game {
         Ok(())
     }
 
+    /// gm8player: shows the game information, if there is any. Only the text: the window it has in GM8 is the app's.
+    pub fn show_information(&mut self) {
+        if !self.information.is_empty() {
+            self.ask(dialogs::Dialog::Message { text: self.information.clone() });
+        }
+    }
+
     /// Runs a frame loop and draws the screen. Exits immediately, without waiting for any FPS limitation.
     pub fn frame(&mut self) -> gml::Result<()> {
-        // gm8player: GameMaker: Studio's audio fades (see gms/kernel.rs)
+        // gm8player: GameMaker: Studio's audio fades (see gms/kernel.rs) and answers to web requests (see gms/web.rs)
         if self.gms.is_some() {
             self.gms_frame();
+            self.gms_web_events()?;
+            if self.scene_change.is_some() {
+                return Ok(());
+            }
         }
 
         if self.esc_close_game && self.input.keyboard_lastkey() == input::Button::Escape as u8 {
             self.scene_change = Some(SceneChange::End);
             return Ok(());
+        }
+        if self.f1_help_menu && self.input.keyboard_check_pressed(input::Button::F1 as u8) {
+            self.show_information();
         }
 
         // gm8player: GameMaker: Studio moves sprite animations on first
@@ -2056,7 +2165,10 @@ impl Game {
         while let Some(instance) = iter.next(&self.room.instance_list).map(|x| self.room.instance_list.get(x)) {
             instance.xprevious.set(instance.x.get());
             instance.yprevious.set(instance.y.get());
-            instance.path_positionprevious.set(instance.path_position.get().clamp(0.into(), 1.into()));
+            // gm8player: in GameMaker: Studio, the position can stay outside of 0 to 1 (see gms_follow_path)
+            let position = instance.path_position.get();
+            let previous = if self.gms.is_some() { position } else { position.clamp(0.into(), 1.into()) };
+            instance.path_positionprevious.set(previous);
         }
 
         // Begin step trigger events
@@ -2170,11 +2282,21 @@ impl Game {
 
         // Movement: apply friction, gravity, and hspeed/vspeed
         self.process_speeds();
-        let mut iter = self.room.instance_list.iter_by_drawing();
-        while let Some(handle) = iter.next(&self.room.instance_list) {
-            if self.apply_speeds(handle) {
-                // Path end event
-                self.run_instance_event(ev::OTHER, 8, handle, handle, None)?;
+        if self.gms.is_some() {
+            // gm8player: GameMaker: Studio moves the oldest instances first
+            for handle in self.room.instance_list.draw_order_backwards() {
+                if self.room.instance_list.get(handle).is_active() && self.apply_speeds(handle) {
+                    // Path end event
+                    self.run_instance_event(ev::OTHER, 8, handle, handle, None)?;
+                }
+            }
+        } else {
+            let mut iter = self.room.instance_list.iter_by_drawing();
+            while let Some(handle) = iter.next(&self.room.instance_list) {
+                if self.apply_speeds(handle) {
+                    // Path end event
+                    self.run_instance_event(ev::OTHER, 8, handle, handle, None)?;
+                }
             }
         }
 
@@ -2241,7 +2363,8 @@ impl Game {
 
         // Tell renderer to finish the frame
         if self.auto_draw && self.scene_change.is_none() && self.play_type != PlayType::Record {
-            self.renderer.present(self.window_inner_size.0, self.window_inner_size.1, self.scaling);
+            let (width, height) = self.window_size();
+            self.renderer.present(width, height, self.scaling);
         }
 
         // Clear inputs for this frame
@@ -2273,40 +2396,76 @@ impl Game {
                         }
                     }
                 }
+                // gm8player: input goes through `apply_input`, so that it can be recorded for bug reports. One being
+                // played back brings what the player did then instead (see report.rs).
                 let mut close = false;
-                for event in self.window.events().into_iter().copied() {
-                    match event {
-                        Event::KeyboardDown(key) => {
-                            let vk = input::ramen2vk(key);
-                            self.input.button_press(vk, true);
-                            // gm8player: and the character it types (keyboard_lastchar, keyboard_string)
-                            self.input.type_key(vk);
-                        },
-                        Event::KeyboardUp(key) => self.input.button_release(input::ramen2vk(key), true),
-                        Event::MouseMove((x, y)) => {
-                            let position = self.window_to_game(i32::from(x), i32::from(y));
-                            self.input.mouse_move_to(position);
-                        },
-                        Event::MouseDown(button) => self.input.mouse_press(input::ramen2mb(button), true),
-                        Event::MouseUp(button) => self.input.mouse_release(input::ramen2mb(button), true),
-                        Event::ScrollUp => self.input.mouse_scroll_up(),
-                        Event::ScrollDown => self.input.mouse_scroll_down(),
-                        Event::Resize((width, height)) => self.window_inner_size = (width as _, height as _),
-                        Event::CloseRequest => close = true,
-                        _ => (),
-                    }
+                let mut inputs = Vec::new();
+                match crate::report::begin_poll() {
+                    Some(replayed) => {
+                        close = self.window.events().into_iter().any(|event| matches!(event, Event::CloseRequest));
+                        inputs = replayed;
+                        inputs.iter().for_each(|&input| self.apply_input(input));
+                    },
+                    None => {
+                        for input in crate::devtest::take_inputs() {
+                            self.apply_input(input);
+                            inputs.push(input);
+                        }
+                        let events: Vec<Event> = self.window.events().into_iter().copied().collect();
+                        for event in events {
+                            let input = match event {
+                                Event::KeyboardDown(key) => report::Input::KeyDown(input::ramen2vk(key)),
+                                Event::KeyboardUp(key) => report::Input::KeyUp(input::ramen2vk(key)),
+                                Event::MouseMove((x, y)) => {
+                                    let (x, y) = self.window_to_game(i32::from(x), i32::from(y));
+                                    report::Input::MouseMove(x, y)
+                                },
+                                Event::MouseDown(button) => report::Input::MouseDown(input::ramen2mb(button)),
+                                Event::MouseUp(button) => report::Input::MouseUp(input::ramen2mb(button)),
+                                Event::ScrollUp => report::Input::WheelUp,
+                                Event::ScrollDown => report::Input::WheelDown,
+                                Event::Resize((width, height)) => report::Input::Resize(width as _, height as _),
+                                Event::CloseRequest => {
+                                    close = true;
+                                    continue
+                                },
+                                _ => continue,
+                            };
+                            self.apply_input(input);
+                            inputs.push(input);
+                        }
+                    },
                 }
                 if close {
-                    self.request_close();
+                    self.apply_input(report::Input::Close);
+                    inputs.push(report::Input::Close);
                 }
+                crate::report::note_inputs(&inputs);
             },
             _ => (),
         }
         // gm8player: tell the touch controls where the game is drawn (see `on_display`)
-        if let Some((left, top, w, h)) = self.display_rect() {
-            for (slot, value) in DISPLAY_RECT.iter().zip([left, top, w, h]) {
-                slot.store(value, Ordering::Relaxed);
-            }
+        if let Some(rect) = self.display_rect() {
+            set_display_rect(rect);
+        }
+    }
+
+    /// gm8player: something the player did, from the window, a test's script or a bug report being played back
+    fn apply_input(&mut self, input: report::Input) {
+        match input {
+            report::Input::KeyDown(vk) => {
+                self.input.button_press(vk, true);
+                // and the character it types (keyboard_lastchar, keyboard_string)
+                self.input.type_key(vk);
+            },
+            report::Input::KeyUp(vk) => self.input.button_release(vk, true),
+            report::Input::MouseMove(x, y) => self.input.mouse_move_to((x, y)),
+            report::Input::MouseDown(button) => self.input.mouse_press(button, true),
+            report::Input::MouseUp(button) => self.input.mouse_release(button, true),
+            report::Input::WheelUp => self.input.mouse_scroll_up(),
+            report::Input::WheelDown => self.input.mouse_scroll_down(),
+            report::Input::Resize(width, height) => self.window_inner_size = (width, height),
+            report::Input::Close => self.request_close(),
         }
     }
 
@@ -2327,7 +2486,7 @@ impl Game {
     }
 
     pub fn call_external(&mut self, id: i32, context: &mut Context, args: &[gml::Value]) -> gml::Result<gml::Value> {
-        if crate::devtest::config().is_some() {
+        if crate::devtest::logs_dll_calls() {
             let label = self.externals.get_external(id).map(|e| (e.signature.dll.clone(), e.signature.symbol.clone()));
             let result = self.call_external_inner(id, context, args);
             if let Some((dll, sym)) = label {
@@ -2392,9 +2551,7 @@ impl Game {
             },
             Some(ExtensionFunction::Gml(gml)) => {
                 let instructions = gml.clone();
-                let mut context = Context::copy_with_args(context, args, arg_count);
-                self.execute(&instructions, &mut context)?;
-                Ok(context.return_value)
+                self.execute_with_arguments(&instructions, context, args, arg_count)
             },
             None => Ok(Default::default()), // unfortunately required
         }
@@ -2408,8 +2565,10 @@ impl Game {
                 .room
                 .instance_list
                 .insert_dummy(Instance::new_dummy(self.assets.objects.get_asset(0).map(|x| x.as_ref())));
-            let instructions = self.compiler.compile(&self.library_init_strings[i])?;
-            self.execute(&instructions, &mut Context::with_single_instance(dummy_instance))?;
+            let code = self.compiler.compile(&self.library_init_strings[i]).map_err(|e| e.to_string());
+            self.run_creation_code(code, &mut Context::with_single_instance(dummy_instance), |_| {
+                "initialization of an action library".into()
+            })?;
             self.room.instance_list.remove_dummy(dummy_instance);
         }
 
@@ -2419,12 +2578,15 @@ impl Game {
                 .room
                 .instance_list
                 .insert_dummy(Instance::new_dummy(self.assets.objects.get_asset(0).map(|x| x.as_ref())));
-            self.run_extension_function(
+            let result = self.run_extension_function(
                 self.extension_initializers[i],
                 &mut Context::with_single_instance(dummy_instance),
                 Default::default(),
                 0,
-            )?;
+            );
+            if let Err(error) = result {
+                self.runtime_error(error, |_| "initialization of an extension".into())?;
+            }
             self.room.instance_list.remove_dummy(dummy_instance);
         }
 
@@ -2454,6 +2616,22 @@ impl Game {
 
     // Plays the game normally
     pub fn run(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        // gm8player: what the player does is recorded for bug reports, and one is saved if the game stops with an
+        // error (see report.rs)
+        let start = report::Start { clock: self.clock.as_nanos(), zone: 0, seed: self.rand.seed() };
+        if let Some(start) = report::begin_run(start) {
+            self.clock = GameClock::SpoofedNanos(start.clock);
+            self.rand.set_seed(start.seed);
+        }
+        let result = self.run_until_end();
+        if let Err(error) = &result {
+            crate::report::save_after_error(self, &error.to_string());
+        }
+        crate::report::end_run();
+        result
+    }
+
+    fn run_until_end(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         self.init()?;
         handle_scene_change!(self);
 
@@ -2466,7 +2644,8 @@ impl Game {
 
             self.frame()?;
 
-            if crate::devtest::after_frame(self) {
+            let replay_over = crate::report::after_frame(self);
+            if crate::devtest::after_frame(self) || replay_over {
                 break Ok(self.run_game_end_events()?);
             }
 
@@ -2718,6 +2897,11 @@ impl Game {
             .expect("ffmpeg recorder should close");
     }
 
+    /// gm8player: the window's size. It isn't the one the game sees while a bug report from a phone is played back.
+    pub fn window_size(&self) -> (u32, u32) {
+        if report::from_elsewhere() { (self.unscaled_width, self.unscaled_height) } else { self.window_inner_size }
+    }
+
     /// Where the game's picture is in the window: left, top, width and height. On Android the game is scaled to fit
     /// the screen with its aspect ratio kept, then zoomed as the player chose (see the renderer's `present` and
     /// zoom.rs); elsewhere the window shows the game at its own size, and there is nothing to work out (`None`).
@@ -2796,14 +2980,8 @@ impl Game {
     /// pixels, halves to even, then turned into the mask's own pixels by the instance's 32-bit angle and its scale.
     /// Fitted to every grid of points the real runner tested in gmsref/reference.txt.
     fn gms_mask_hit(inst: &Instance, sprite: &asset::Sprite, px: f64, py: f64) -> bool {
-        let collider = if sprite.per_frame_colliders && !sprite.colliders.is_empty() {
-            let frame = inst.image_index.get().into_inner().floor() as i64;
-            sprite.colliders.get(frame.rem_euclid(sprite.colliders.len() as i64) as usize)
-        } else {
-            sprite.colliders.first()
-        };
-        let Some(collider) = collider else { return false };
-        let round = |v: f64| if (v - v.trunc()).abs() == 0.5 { 2.0 * (v / 2.0).round() } else { v.round() };
+        let Some(collider) = GmsMask::collider(inst, sprite) else { return false };
+        let round = GmsMask::round;
         let (wx, wy) = (round(px) - inst.x.get().into_inner(), round(py) - inst.y.get().into_inner());
         let angle = inst.image_angle.get();
         let (rx, ry) = if angle == Real::from(0.0) {
@@ -2821,8 +2999,8 @@ impl Game {
         collider.data.get(ly as usize * collider.width as usize + lx as usize).copied().unwrap_or(false)
     }
 
-    /// gm8player: GameMaker: Studio's collision between two instances: their bounding boxes overlap, and where a mask
-    /// is precise, it covers a pixel both boxes cover
+    /// gm8player: GameMaker: Studio's collision between two instances: their bounding boxes overlap, and if one of the
+    /// masks is precise, both masks cover a pixel that is in both boxes
     fn gms_check_collision(&self, i1: usize, i2: usize) -> bool {
         let (inst1, inst2) = (self.room.instance_list.get(i1), self.room.instance_list.get(i2));
         let (Some((m1, sprite1)), Some((m2, sprite2))) = (self.mask_sprite(inst1), self.mask_sprite(inst2)) else {
@@ -2841,16 +3019,14 @@ impl Game {
         if !p1 && !p2 {
             return true
         }
+        let (Some(mask1), Some(mask2)) = (GmsMask::new(inst1, sprite1, p1), GmsMask::new(inst2, sprite2, p2)) else {
+            return false
+        };
         let top = inst1.bbox_top.get().max(inst2.bbox_top.get());
         let bottom = inst1.bbox_bottom.get().min(inst2.bbox_bottom.get());
         let left = inst1.bbox_left.get().max(inst2.bbox_left.get());
         let right = inst1.bbox_right.get().min(inst2.bbox_right.get());
-        (top..=bottom).any(|y| {
-            (left..=right).any(|x| {
-                let (x, y) = (f64::from(x), f64::from(y));
-                (!p1 || Self::gms_mask_hit(inst1, sprite1, x, y)) && (!p2 || Self::gms_mask_hit(inst2, sprite2, x, y))
-            })
-        })
+        (top..=bottom).any(|y| (left..=right).any(|x| mask1.covers(x, y) && mask2.covers(x, y)))
     }
 
     /// gm8player: GameMaker: Studio's collision with a point: in the bounding box (so 79.5 is in a box whose right edge
@@ -2889,6 +3065,12 @@ impl Game {
         (y0..=y1).any(|y| (x0..=x1).any(|x| Self::gms_mask_hit(inst, sprite, x as f64, y as f64)))
     }
 
+    /// gm8player: an instance scaled to nothing never collides in GameMaker 8.2. (Before that, the runner tried to divide
+    /// by the scale and skipped the rest of the frame.)
+    fn never_collides(&self, instance: &Instance) -> bool {
+        self.is_gm82 && instance.image_xscale.get() * instance.image_yscale.get() == Real::from(0.0)
+    }
+
     pub fn check_collision(&self, i1: usize, i2: usize) -> bool {
         // Don't check for collision with yourself
         if i1 == i2 {
@@ -2900,6 +3082,9 @@ impl Game {
         // Get the sprite masks we're going to use and update instances' bbox vars
         let inst1 = self.room.instance_list.get(i1);
         let inst2 = self.room.instance_list.get(i2);
+        if self.never_collides(inst1) || self.never_collides(inst2) {
+            return false
+        }
         let sprite1 = self
             .assets
             .sprites
@@ -3011,6 +3196,9 @@ impl Game {
         }
         // Get sprite mask, update bbox
         let inst = self.room.instance_list.get(inst);
+        if self.never_collides(inst) {
+            return false
+        }
         let sprite = self
             .assets
             .sprites
@@ -3062,6 +3250,9 @@ impl Game {
     pub fn check_collision_rectangle(&self, inst: usize, x1: i32, y1: i32, x2: i32, y2: i32, precise: bool) -> bool {
         // Get sprite mask, update bbox
         let inst = self.room.instance_list.get(inst);
+        if self.never_collides(inst) {
+            return false
+        }
         let sprite = self
             .assets
             .sprites
@@ -3141,6 +3332,9 @@ impl Game {
     pub fn check_collision_ellipse(&self, inst: usize, x1: Real, y1: Real, x2: Real, y2: Real, precise: bool) -> bool {
         // Get sprite mask, update bbox
         let inst = self.room.instance_list.get(inst);
+        if self.never_collides(inst) {
+            return false
+        }
         let sprite = self
             .assets
             .sprites
@@ -3257,6 +3451,9 @@ impl Game {
     pub fn check_collision_line(&self, inst: usize, x1: Real, y1: Real, x2: Real, y2: Real, precise: bool) -> bool {
         // Get sprite mask, update bbox
         let inst = self.room.instance_list.get(inst);
+        if self.never_collides(inst) {
+            return false
+        }
         let sprite = self
             .assets
             .sprites
@@ -3492,4 +3689,89 @@ fn describe_wav(data: &[u8]) -> String {
         pos = pos.saturating_add(8).saturating_add(size as usize).saturating_add(size as usize & 1);
     }
     format!("no fmt chunk, chunks {:?}", chunks)
+}
+
+/// gm8player: an instance's mask when GameMaker: Studio checks two instances against each other pixel by pixel. The
+/// instance's position is rounded to whole pixels, halves to even, and a mask that isn't precise is all of the sprite's
+/// box, turned and scaled with the instance. Fitted to the 7650 pairs the real runner tested in gmsref/reference.txt
+/// (group mask9).
+struct GmsMask<'a> {
+    collider: Option<&'a asset::sprite::Collider>, // None if it isn't precise
+    x: f64,
+    y: f64,
+    turned: bool, // or scaled
+    cos: f64,
+    sin: f64,
+    xscale: f64,
+    yscale: f64,
+    origin_x: f64,
+    origin_y: f64,
+    edges: [f64; 4], // left, right, top and bottom of the sprite's box
+}
+
+impl<'a> GmsMask<'a> {
+    /// To whole pixels, halves to even
+    fn round(v: f64) -> f64 {
+        if (v - v.trunc()).abs() == 0.5 { 2.0 * (v / 2.0).round() } else { v.round() }
+    }
+
+    /// The mask of the frame an instance shows
+    fn collider(inst: &Instance, sprite: &'a asset::Sprite) -> Option<&'a asset::sprite::Collider> {
+        if sprite.per_frame_colliders && !sprite.colliders.is_empty() {
+            let frame = inst.image_index.get().into_inner().floor() as i64;
+            sprite.colliders.get(frame.rem_euclid(sprite.colliders.len() as i64) as usize)
+        } else {
+            sprite.colliders.first()
+        }
+    }
+
+    fn new(inst: &Instance, sprite: &'a asset::Sprite, precise: bool) -> Option<Self> {
+        let collider = if precise { Some(Self::collider(inst, sprite)?) } else { None };
+        let angle = inst.image_angle.get();
+        let (cos, sin) = if angle == Real::from(0.0) {
+            (1.0, 0.0)
+        } else {
+            let r = crate::instance::gms_radians(angle);
+            (f64::from(crate::instance::cos32(r)), f64::from(crate::instance::sin32(r)))
+        };
+        let (xscale, yscale) = (inst.image_xscale.get().into_inner(), inst.image_yscale.get().into_inner());
+        Some(Self {
+            collider,
+            x: Self::round(inst.x.get().into_inner()),
+            y: Self::round(inst.y.get().into_inner()),
+            turned: angle != Real::from(0.0) || xscale != 1.0 || yscale != 1.0,
+            cos,
+            sin,
+            xscale,
+            yscale,
+            origin_x: f64::from(sprite.origin_x),
+            origin_y: f64::from(sprite.origin_y),
+            edges: [sprite.bbox_left, sprite.bbox_right, sprite.bbox_top, sprite.bbox_bottom].map(f64::from),
+        })
+    }
+
+    fn covers(&self, x: i32, y: i32) -> bool {
+        let (wx, wy) = (f64::from(x) - self.x, f64::from(y) - self.y);
+        let (mx, my) = if self.turned {
+            // the point in the mask's own pixels, made a 32-bit float before it's cut to a whole pixel
+            let mx = (wx * self.cos - wy * self.sin) / self.xscale + self.origin_x;
+            let my = (wx * self.sin + wy * self.cos) / self.yscale + self.origin_y;
+            (f64::from((mx as f32).floor()), f64::from((my as f32).floor()))
+        } else {
+            (wx + self.origin_x, wy + self.origin_y)
+        };
+        match self.collider {
+            Some(c) => {
+                mx >= 0.0
+                    && my >= 0.0
+                    && mx < f64::from(c.width)
+                    && my < f64::from(c.height)
+                    && c.data.get(my as usize * c.width as usize + mx as usize).copied().unwrap_or(false)
+            },
+            None => {
+                let [left, right, top, bottom] = self.edges;
+                mx >= left && mx <= right && my >= top && my <= bottom
+            },
+        }
+    }
 }

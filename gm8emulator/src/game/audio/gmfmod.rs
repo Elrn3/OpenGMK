@@ -17,18 +17,25 @@
 //!   when an instance starts; group 0 means the master group
 //! - pan is -1..1 with FMOD Ex's rule: a mono sound is panned at constant power (71% on each side in the middle), a
 //!   stereo one keeps both sides at 100% in the middle
-//! - 3D sounds play as plain 2D sounds. Effects, spectrum snapshots, recording, encrypted files and the 3D functions
-//!   aren't re-implemented (they keep the silent stand-in, which returns 0)
+//! - FMODInstanceAddEffect and FMODGroupAddEffect put an effect after those that an instance or a group already has
+//!   and return its handle, which stays good until FMODEffectFree. FMODSoundAddEffect and FMODSoundSetEffects are for
+//!   instances started later, whose effects can't be changed (see effects.rs for the effects)
+//! - files made by FMODEncryptFile need the password that was set when they were added
+//! - 3D sounds play as plain 2D sounds. Spectrum snapshots, recording, tags and the 3D functions aren't
+//!   re-implemented (they keep the silent stand-in, which returns 0)
 
 use super::{
     dll_audio::{
         decode::SoundData,
         read_file,
+        tracker::Module,
         voice::{VoiceShared, END},
         Output,
     },
-    mixer::MixerHandle,
+    effects::{Controls, Kind},
+    mixer::{MixerHandle, Place, BUSES},
 };
+use crate::gms::formats;
 use std::{collections::HashMap, sync::Arc};
 use udon::source::{ChannelCount, SampleRate};
 
@@ -60,13 +67,17 @@ pub mod error {
 type Result<T> = std::result::Result<T, i32>;
 
 /// Groups 1-4 are the DLL's channel groups; 0 is the master group they're all in.
-const GROUPS: usize = 5;
+const GROUPS: usize = BUSES;
 /// FMOD Ex can't play more than this many channels at once
 const MAX_CHANNELS: f64 = 4093.0;
 /// Handles look like pointers and stay within a C `int`; instance handles are never reused.
 const FIRST_SOUND: u32 = 0x0200_0000;
 const SOUND_STEP: u32 = 0x80;
 const FIRST_INSTANCE: u32 = 0x0001_0000;
+const FIRST_EFFECT: u32 = 0x0300_0000;
+const EFFECT_STEP: u32 = 0x40;
+/// Places for effects on a sound
+const SOUND_EFFECTS: usize = 10;
 
 fn ms_to_frames(ms: u32, rate: u32) -> u64 {
     u64::from(ms) * u64::from(rate) / 1000
@@ -89,6 +100,49 @@ fn pan_gains(channels: usize, pan: f64) -> (f64, f64) {
 /// The DLL turns a handle (a real) back into a pointer by truncating it.
 fn handle(value: f64) -> Option<u32> {
     (value >= 1.0 && value < 4294967296.0).then(|| value as u32)
+}
+
+/// The end of a file made by FMODEncryptFile, after the hash of its password
+const ENCRYPTED: &[u8] = b"FMODSIMPLEPW";
+const HASH_LEN: usize = 40;
+
+/// The hashes of a password, forwards and backwards, that files are encrypted with
+fn password_hashes(password: &[u8]) -> [Vec<u8>; 2] {
+    let hash = |text: &[u8]| formats::hex(&formats::sha1(text)).to_ascii_uppercase().into_bytes();
+    [hash(password), hash(&password.iter().rev().copied().collect::<Vec<u8>>())]
+}
+
+fn apply_hashes(data: &mut [u8], [a, b]: &[Vec<u8>; 2]) {
+    for (byte, (a, b)) in data.iter_mut().zip(a.iter().zip(b).cycle()) {
+        *byte ^= a ^ b;
+    }
+}
+
+/// Decrypts a file if it's encrypted and the password is right.
+fn decrypt(mut file: Vec<u8>, password: &[u8]) -> Vec<u8> {
+    if let Some(end) = file.strip_suffix(ENCRYPTED).and_then(|rest| rest.len().checked_sub(HASH_LEN)) {
+        let hashes = password_hashes(password);
+        if end > 0 && file[end..end + HASH_LEN] == hashes[0] {
+            // The byte before the hash isn't part of the file
+            file.truncate(end - 1);
+            apply_hashes(&mut file, &hashes);
+        }
+    }
+    file
+}
+
+fn encrypt(mut file: Vec<u8>, password: &[u8]) -> Vec<u8> {
+    let hashes = password_hashes(password);
+    file.push(0xFF);
+    apply_hashes(&mut file, &hashes);
+    file.extend_from_slice(&hashes[0]);
+    file.extend_from_slice(ENCRYPTED);
+    file
+}
+
+/// The number of a channel or parameter
+fn small_number(value: f64) -> Option<usize> {
+    (value > -1.0 && value < 65536.0).then(|| value as usize)
 }
 
 /// What a sound file is like, and where its loop points (fractions of the length) fall in it.
@@ -124,7 +178,9 @@ impl Format {
 
 struct Sound {
     path: String,
-    /// The file; a streamed sound only keeps it while it plays (FMOD reads streams from the file as they play)
+    password: Vec<u8>,
+    /// The file; a streamed sound only keeps it while it plays (FMOD reads streams from the file as they play), unless
+    /// it's a song, whose channels can have volumes of their own
     data: Option<SoundData>,
     format: Format,
     streamed: bool,
@@ -133,6 +189,7 @@ struct Sound {
     group: usize,
     loop_points: (u64, u64),
     loop_count: i32,
+    effects: [Option<Kind>; SOUND_EFFECTS],
 }
 
 impl Sound {
@@ -140,9 +197,17 @@ impl Sound {
         if let Some(data) = &self.data {
             return Ok(data.clone())
         }
-        let data = read_file(&self.path).and_then(SoundData::new).ok_or(error::FILE_NOTFOUND)?;
+        let file = read_file(&self.path).map(|file| decrypt(file, &self.password));
+        let data = file.and_then(SoundData::new).ok_or(error::FILE_NOTFOUND)?;
         self.data = Some(data.clone());
         Ok(data)
+    }
+
+    fn song(&mut self) -> Result<Arc<Module>> {
+        match self.data()? {
+            SoundData::Tracker(module) => Ok(module),
+            _ => Err(error::FORMAT),
+        }
     }
 }
 
@@ -203,8 +268,11 @@ pub struct GmFmod {
     sounds: HashMap<u32, Sound>,
     instances: HashMap<u32, Instance>,
     groups: [Group; GROUPS],
+    effects: HashMap<u32, Arc<Controls>>,
+    password: Vec<u8>,
     next_sound: u32,
     next_instance: u32,
+    next_effect: u32,
     serial: u64,
     /// An instance went away since streamed sounds last let go of their files
     released: bool,
@@ -221,8 +289,11 @@ impl GmFmod {
             sounds: HashMap::new(),
             instances: HashMap::new(),
             groups: [Group::default(); GROUPS],
+            effects: HashMap::new(),
+            password: Vec::new(),
             next_sound: FIRST_SOUND,
             next_instance: FIRST_INSTANCE,
+            next_effect: FIRST_EFFECT,
             serial: 0,
             released: false,
             last_error: error::OK,
@@ -342,7 +413,7 @@ impl GmFmod {
         if std::mem::take(&mut self.released) {
             let playing: Vec<u32> = self.instances.values().map(|inst| inst.sound).collect();
             for (key, sound) in self.sounds.iter_mut() {
-                if sound.streamed && !playing.contains(key) {
+                if sound.streamed && !playing.contains(key) && !matches!(sound.data, Some(SoundData::Tracker(_))) {
                     sound.data = None;
                 }
             }
@@ -404,6 +475,9 @@ impl GmFmod {
             s.require_init()?;
             s.stop_where(|_| true);
             s.sounds.clear();
+            for (id, _) in s.effects.drain() {
+                s.output.remove_effect(id);
+            }
             s.inited = false;
             Ok(1.0)
         })
@@ -446,7 +520,7 @@ impl GmFmod {
                 eprintln!("GMFMODSimple: couldn't find {}", path);
                 error::FILE_NOTFOUND
             })?;
-            let data = SoundData::new(bytes).ok_or_else(|| {
+            let data = SoundData::new(decrypt(bytes, &s.password)).ok_or_else(|| {
                 eprintln!("GMFMODSimple: can't read {}", path);
                 error::FORMAT
             })?;
@@ -455,14 +529,16 @@ impl GmFmod {
             s.next_sound = s.next_sound.wrapping_add(SOUND_STEP).max(FIRST_SOUND);
             s.sounds.insert(key, Sound {
                 path: path.into(),
+                password: s.password.clone(),
                 format: Format::of(&data),
-                data: if streamed { None } else { Some(data) },
+                loop_points: (data.loop_start(), END),
+                data: if streamed && !matches!(data, SoundData::Tracker(_)) { None } else { Some(data) },
                 streamed,
                 threed: threed != 0.0,
                 max_volume: 1.0,
                 group: 0,
-                loop_points: (0, END),
                 loop_count: -1,
+                effects: [None; SOUND_EFFECTS],
             });
             Ok(key.into())
         })
@@ -484,6 +560,7 @@ impl GmFmod {
         let sound = self.sounds.get_mut(&key).unwrap();
         let data = sound.data()?;
         let (format, streamed) = (sound.format, sound.streamed);
+        let effects: Vec<_> = sound.effects.iter().flatten().map(|&kind| Arc::new(Controls::new(kind))).collect();
         let inst = Instance {
             sound: key,
             format,
@@ -520,7 +597,10 @@ impl GmFmod {
             shared.set_loop(inst.loop_points.0, inst.loop_points.1);
             shared.set_loop_count(count.into());
         }
-        let voice = self.output.start(data.decoder(), format.channels, shared.clone()).map(|id| (id, shared));
+        let voice = self
+            .output
+            .start_on(Some(inst.group), &effects, data.decoder(), format.channels, shared.clone())
+            .map(|id| (id, shared));
         self.instances.insert(handle, Instance { voice, ..inst });
         Ok(handle.into())
     }
@@ -605,7 +685,187 @@ impl GmFmod {
         self.call(|s| s.sound_key(sound).map(|_| 1.0))
     }
 
+    /// Puts an effect on instances started later. `old`: see `Kind::from_number`.
+    pub fn sound_add_effect(&mut self, sound: f64, number: f64, place: f64, old: bool) -> f64 {
+        self.call(|s| {
+            let sound = s.sound_mut(sound)?;
+            let kind = Self::effect_kind(number, old)?;
+            if !(0.0..SOUND_EFFECTS as f64).contains(&place) {
+                return Err(error::INVALID_PARAM)
+            }
+            sound.effects[place as usize] = Some(kind);
+            Ok(1.0)
+        })
+    }
+
+    /// The same with GameMaker's effect flags (se_chorus and so on).
+    pub fn sound_set_effects(&mut self, sound: f64, flags: f64) -> f64 {
+        self.call(|s| {
+            let effects = [
+                (1, Kind::Chorus),
+                (2, Kind::Echo),
+                (4, Kind::Flange),
+                (8, Kind::Distortion),
+                (16, Kind::Reverb),
+                (64, Kind::HighPass),
+            ];
+            let sound = s.sound_mut(sound)?;
+            sound.effects = [None; SOUND_EFFECTS];
+            let chosen = effects.iter().filter(|(flag, _)| flags as i32 & flag != 0);
+            for (place, (_, kind)) in sound.effects.iter_mut().zip(chosen) {
+                *place = Some(*kind);
+            }
+            Ok(1.0)
+        })
+    }
+
+    pub fn sound_get_music_num_channels(&mut self, sound: f64) -> f64 {
+        self.call(|s| Ok(s.sound_mut(sound)?.song()?.channels() as f64))
+    }
+
+    pub fn sound_get_music_channel_volume(&mut self, sound: f64, channel: f64) -> f64 {
+        self.call(|s| {
+            let song = s.sound_mut(sound)?.song()?;
+            small_number(channel).and_then(|i| song.volume(i)).map(f64::from).ok_or(error::INVALID_PARAM)
+        })
+    }
+
+    pub fn sound_set_music_channel_volume(&mut self, sound: f64, channel: f64, volume: f64) -> f64 {
+        self.call(|s| {
+            let song = s.sound_mut(sound)?.song()?;
+            match small_number(channel) {
+                Some(i) if song.set_volume(i, volume.clamp(0.0, 1.0) as f32) => Ok(1.0),
+                _ => Err(error::INVALID_PARAM),
+            }
+        })
+    }
+
+    /// The password for files that are added from now on.
+    pub fn set_password(&mut self, password: &[u8]) -> f64 {
+        self.password = password.into();
+        1.0
+    }
+
+    /// Writes an encrypted copy of a file. Doesn't change what FMODGetLastError gives.
+    pub fn encrypt_file(from: &str, to: &str, password: &[u8]) -> f64 {
+        let done = read_file(from).map_or(false, |file| std::fs::write(to, encrypt(file, password)).is_ok());
+        done.into()
+    }
+
+    // ---- Effects
+
+    fn effect_kind(number: f64, old: bool) -> Result<Kind> {
+        Kind::from_number(number as u32, old).ok_or_else(|| {
+            eprintln!("GMFMODSimple: there's no effect number {}", number);
+            error::INVALID_PARAM
+        })
+    }
+
+    fn add_effect(&mut self, place: Option<Place>, number: f64, old: bool) -> Result<f64> {
+        let controls = Arc::new(Controls::new(Self::effect_kind(number, old)?));
+        let key = self.next_effect;
+        self.next_effect = self.next_effect.wrapping_add(EFFECT_STEP).max(FIRST_EFFECT);
+        if let Some(place) = place {
+            self.output.add_effect(place, controls.clone(), key);
+        }
+        self.effects.insert(key, controls);
+        Ok(key.into())
+    }
+
+    pub fn instance_add_effect(&mut self, instance: f64, number: f64, old: bool) -> f64 {
+        self.call(|s| {
+            let key = s.instance_key(instance)?;
+            let place = s.instances[&key].voice.as_ref().map(|(id, _)| Place::External(*id));
+            s.add_effect(place, number, old)
+        })
+    }
+
+    pub fn group_add_effect(&mut self, group: f64, number: f64, old: bool) -> f64 {
+        self.call(|s| {
+            s.require_init()?;
+            let group = Self::group_index(group, true)?;
+            s.add_effect(Some(Place::Bus(group)), number, old)
+        })
+    }
+
+    fn with_effect(&mut self, effect: f64, f: impl FnOnce(&Controls) -> Result<f64>) -> f64 {
+        self.call(|s| {
+            s.require_init()?;
+            f(handle(effect).and_then(|key| s.effects.get(&key)).ok_or(error::INVALID_HANDLE)?)
+        })
+    }
+
+    pub fn effect_free(&mut self, effect: f64) -> f64 {
+        self.call(|s| {
+            s.require_init()?;
+            let key = handle(effect).filter(|key| s.effects.remove(key).is_some()).ok_or(error::INVALID_HANDLE)?;
+            s.output.remove_effect(key);
+            Ok(1.0)
+        })
+    }
+
+    /// An effect that isn't active silences what goes through it.
+    pub fn effect_set_active(&mut self, effect: f64, active: f64) -> f64 {
+        self.with_effect(effect, |e| {
+            e.set_active(active != 0.0);
+            Ok(1.0)
+        })
+    }
+
+    pub fn effect_get_active(&mut self, effect: f64) -> f64 {
+        self.with_effect(effect, |e| Ok(e.active().into()))
+    }
+
+    /// An effect that's bypassed leaves what goes through it as it is.
+    pub fn effect_set_bypass(&mut self, effect: f64, bypass: f64) -> f64 {
+        self.with_effect(effect, |e| {
+            e.set_bypass(bypass != 0.0);
+            Ok(1.0)
+        })
+    }
+
+    pub fn effect_get_bypass(&mut self, effect: f64) -> f64 {
+        self.with_effect(effect, |e| Ok(e.bypass().into()))
+    }
+
+    pub fn effect_reset(&mut self, effect: f64) -> f64 {
+        self.with_effect(effect, |e| {
+            e.reset();
+            Ok(1.0)
+        })
+    }
+
+    pub fn effect_num_params(&mut self, effect: f64) -> f64 {
+        self.with_effect(effect, |e| Ok(e.kind().settings().len() as f64))
+    }
+
+    pub fn effect_get_param(&mut self, effect: f64, param: f64) -> f64 {
+        self.with_effect(effect, |e| {
+            small_number(param).and_then(|i| e.value(i)).map(f64::from).ok_or(error::INVALID_PARAM)
+        })
+    }
+
+    pub fn effect_set_param(&mut self, effect: f64, param: f64, value: f64) -> f64 {
+        self.with_effect(effect, |e| match small_number(param) {
+            Some(i) if e.set_value(i, value as f32) => Ok(1.0),
+            _ => Err(error::INVALID_PARAM),
+        })
+    }
+
+    /// The lowest or highest value of a parameter.
+    pub fn effect_param_limit(&mut self, effect: f64, param: f64, highest: bool) -> f64 {
+        self.with_effect(effect, |e| {
+            let range = small_number(param).and_then(|i| e.kind().settings().get(i)).ok_or(error::INVALID_PARAM)?;
+            Ok(f64::from(if highest { range.1 } else { range.0 }))
+        })
+    }
+
     // ---- Instances
+
+    /// For functions about an instance that have nothing to tell here (tags).
+    pub fn instance_nothing(&mut self, instance: f64) -> f64 {
+        self.read_instance(instance, |_, _| 0.0)
+    }
 
     pub fn instance_stop(&mut self, instance: f64) -> f64 {
         self.call(|s| {
@@ -1065,6 +1325,164 @@ mod tests {
         let b = rig.fmod.sound_play(effect, 0.0);
         assert_eq!((rig.fmod.instance_is_playing(a), rig.fmod.instance_is_playing(b)), (1.0, 1.0));
         assert!(close(rig.level().0, 0.5));
+    }
+
+    #[test]
+    fn effects_on_groups_and_instances() {
+        let mut rig = Rig::new();
+        let sound = rig.add("effects", 2, 44100 * 20, 16384, 0.0);
+        rig.fmod.sound_set_group(sound, 2.0);
+        let inst = rig.fmod.sound_play(sound, 0.0);
+        // Distortion at a half makes 0.5 into 0.75
+        assert_eq!(rig.fmod.group_add_effect(5.0, 8.0, false), 0.0);
+        assert_eq!(rig.fmod.group_add_effect(1.0, 14.0, false), 0.0, "plug-ins aren't supported");
+        let other = rig.fmod.group_add_effect(1.0, 8.0, false);
+        assert!(close(rig.level().0, 0.5), "another group's effect leaves it alone");
+        let group = rig.fmod.group_add_effect(2.0, 8.0, false);
+        assert!(group > 0.0 && other > 0.0 && group != other);
+        assert!(close(rig.level().0, 0.75));
+        rig.fmod.effect_set_bypass(group, 1.0);
+        assert_eq!(rig.fmod.effect_get_bypass(group), 1.0);
+        assert!(close(rig.level().0, 0.5));
+        rig.fmod.effect_set_bypass(group, 0.0);
+        rig.fmod.effect_set_active(group, 0.0);
+        assert_eq!((rig.level(), rig.fmod.effect_get_active(group)), ((0.0, 0.0), 0.0));
+        rig.fmod.effect_set_active(group, 1.0);
+        // After it comes the master group's: 0.75 becomes 0.9, and the instance's own one comes first
+        let master = rig.fmod.group_add_effect(0.0, 8.0, false);
+        assert!(close(rig.level().0, 0.75 * 3.0 / 2.5));
+        assert_eq!((rig.fmod.effect_free(master), rig.fmod.effect_free(master)), (1.0, 0.0));
+        assert_eq!(rig.fmod.last_error(), f64::from(error::INVALID_HANDLE));
+        assert_eq!(rig.fmod.effect_free(group), 1.0);
+        let own = rig.fmod.instance_add_effect(inst, 8.0, false);
+        assert!(close(rig.level().0, 0.75));
+
+        // Parameters
+        assert_eq!((rig.fmod.effect_num_params(own), rig.fmod.effect_get_param(own, 0.0)), (1.0, 0.5));
+        assert_eq!((rig.fmod.effect_param_limit(own, 0.0, false), rig.fmod.effect_param_limit(own, 0.0, true)), (0.0, 1.0));
+        assert_eq!((rig.fmod.effect_set_param(own, 0.0, 0.0), rig.fmod.effect_set_param(own, 1.0, 0.0)), (1.0, 0.0));
+        assert!(close(rig.level().0, 0.5));
+
+        // The numbers after 12 depend on FMOD's version
+        for (number, old, params) in [(17.0, false, 14.0), (18.0, true, 14.0), (13.0, true, 6.0), (17.0, true, 4.0)] {
+            let effect = rig.fmod.group_add_effect(4.0, number, old);
+            assert_eq!(rig.fmod.effect_num_params(effect), params);
+        }
+
+        // An effect's handle stays good after its instance has gone, but not after FMODfree
+        rig.fmod.instance_stop(inst);
+        assert_eq!(rig.fmod.instance_add_effect(inst, 8.0, false), 0.0);
+        assert_eq!(rig.fmod.effect_get_active(own), 1.0);
+        rig.fmod.free();
+        rig.fmod.init(10.0);
+        assert_eq!((rig.fmod.effect_free(own), rig.fmod.effect_free(other)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn echoes_go_on_after_the_sound() {
+        let mut rig = Rig::new();
+        let sound = rig.add("echo", 2, 441, 16384, 0.0);
+        rig.fmod.sound_set_group(sound, 3.0);
+        let echo = rig.fmod.group_add_effect(3.0, 6.0, false);
+        rig.fmod.effect_set_param(echo, 0.0, 200.0);
+        let inst = rig.fmod.sound_play(sound, 0.0);
+        rig.run(100);
+        assert_eq!(rig.fmod.instance_is_playing(inst), 0.0);
+        let peak = |rig: &mut Rig| (0..10).fold(0f32, |m, _| rig.run(10).iter().fold(m, |m, s| m.max(s.abs())));
+        assert_eq!(peak(&mut rig), 0.0);
+        assert!(close(peak(&mut rig), 0.5));
+        assert_eq!(peak(&mut rig), 0.0);
+        assert!(close(peak(&mut rig), 0.25));
+        rig.fmod.effect_free(echo);
+        rig.run(100);
+        assert_eq!(peak(&mut rig), 0.0);
+    }
+
+    #[test]
+    fn effects_on_sounds() {
+        let mut rig = Rig::new();
+        let sound = rig.add("sound-effects", 2, 44100, 16384, 0.0);
+        let before = rig.fmod.sound_play(sound, 0.0);
+        assert_eq!(rig.fmod.sound_add_effect(sound, 8.0, 10.0, true), 0.0);
+        assert_eq!(rig.fmod.sound_add_effect(sound, 8.0, 0.0, true), 1.0);
+        assert!(close(rig.level().0, 0.5));
+        rig.fmod.instance_stop(before);
+        rig.fmod.sound_play(sound, 0.0);
+        assert!(close(rig.level().0, 0.75));
+        rig.fmod.all_stop();
+        rig.fmod.sound_add_effect(sound, 8.0, 3.0, true);
+        rig.fmod.sound_play(sound, 0.0);
+        assert!(close(rig.level().0, 0.9));
+        rig.fmod.all_stop();
+        // se_gargle and se_compressor, which does nothing
+        rig.fmod.sound_set_effects(sound, 40.0);
+        rig.fmod.sound_play(sound, 0.0);
+        assert!(close(rig.level().0, 0.75));
+        rig.fmod.all_stop();
+        rig.fmod.sound_set_effects(sound, 0.0);
+        rig.fmod.sound_play(sound, 0.0);
+        assert!(close(rig.level().0, 0.5));
+    }
+
+    #[test]
+    fn encrypted_files() {
+        let mut rig = Rig::new();
+        let plain = write_wav("plain", 2, 44100, 16384);
+        let secret = plain.replace("plain", "secret");
+        rig.files.extend([plain.clone(), secret.clone()]);
+        assert_eq!(GmFmod::encrypt_file("no such file", &secret, b"key"), 0.0);
+        assert_eq!(GmFmod::encrypt_file(&plain, &secret, b"key"), 1.0);
+        let (original, encrypted) = (std::fs::read(&plain).unwrap(), std::fs::read(&secret).unwrap());
+        assert_eq!(encrypted.len(), original.len() + 53);
+        assert_eq!(&encrypted[original.len() + 1..], b"A62F2225BF70BFACCBC7F1EF2A397836717377DEFMODSIMPLEPW");
+        assert_eq!(decrypt(encrypted, b"key"), original);
+        assert_eq!(rig.fmod.sound_add(&secret, 0.0, 1.0), 0.0);
+        assert_eq!(rig.fmod.last_error(), f64::from(error::FORMAT));
+        rig.fmod.set_password(b"key");
+        let sound = rig.fmod.sound_add(&secret, 0.0, 1.0);
+        assert!(sound > 0.0 && rig.fmod.sound_add(&plain, 0.0, 1.0) > 0.0);
+        // A stream is read again when it plays, with the password that it was added with
+        rig.fmod.set_password(b"");
+        rig.fmod.sound_play(sound, 0.0);
+        assert!(close(rig.level().0, 0.5));
+        for file in [&b""[..], b"FMODSIMPLEPW", &[b'A'; 52]] {
+            assert_eq!(decrypt(file.to_vec(), b"key"), file);
+        }
+    }
+
+    #[test]
+    fn songs() {
+        use super::super::dll_audio::tracker::tests::amiga;
+        let mut rig = Rig::new();
+        // Two patterns of 64 rows (7.68 s each), of which the second one is repeated
+        let note = [0x01, 0xAC, 0x10, 0x00];
+        let path = std::env::temp_dir().join(format!("gm8-gmfmod-test-{}.mod", std::process::id()));
+        std::fs::write(&path, amiga(&[0, 1], 1, &[(0, 0, 0, note), (1, 0, 1, note)])).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        rig.files.push(path.clone());
+        let song = rig.fmod.sound_add(&path, 0.0, 1.0);
+        assert_eq!((rig.fmod.sound_get_length(song), rig.fmod.sound_get_num_channels(song)), (15360.0, 2.0));
+        assert_eq!(rig.fmod.sound_get_music_num_channels(song), 4.0);
+        assert_eq!(rig.fmod.sound_get_music_channel_volume(song, 0.0), 1.0);
+        let inst = rig.fmod.sound_loop(song, 0.0);
+        rig.fmod.instance_set_position(inst, 0.99);
+        rig.run(400);
+        let position = rig.fmod.instance_get_position(inst);
+        assert!(position > 0.5 && position < 0.53, "{}", position);
+        let peak = |rig: &mut Rig| rig.run(10).iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!(peak(&mut rig) > 0.05);
+        for channel in 0..2 {
+            assert_eq!(rig.fmod.sound_set_music_channel_volume(song, channel.into(), 0.0), 1.0);
+        }
+        rig.run(200);
+        assert_eq!(peak(&mut rig), 0.0);
+        // The volumes stay when nothing plays it any more
+        rig.fmod.instance_stop(inst);
+        rig.fmod.update();
+        assert_eq!(rig.fmod.sound_get_music_channel_volume(song, 1.0), 0.0);
+        assert_eq!(rig.fmod.sound_set_music_channel_volume(song, 4.0, 1.0), 0.0);
+        let sound = rig.add("not-a-song", 2, 441, 16384, 0.0);
+        assert_eq!((rig.fmod.sound_get_music_num_channels(sound), rig.fmod.last_error()), (0.0, error::FORMAT.into()));
     }
 
     #[test]

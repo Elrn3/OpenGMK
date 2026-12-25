@@ -3,7 +3,7 @@ use crate::{
     game::{Game, GameClock, GetAsset, SceneChange, Version},
     gml::{
         self,
-        datetime::DateTime,
+        context::Arguments,
         mappings::{self, constants as gml_constants},
         Context, InstanceVariable, Value,
     },
@@ -12,10 +12,7 @@ use crate::{
 };
 use gml_parser::token::Operator;
 use serde::{Deserialize, Serialize};
-use std::{
-    fmt::{self, Display},
-    time,
-};
+use std::fmt::{self, Display};
 
 const DEFAULT_ALARM: i32 = -1;
 
@@ -353,6 +350,22 @@ impl UnaryOperator {
 }
 
 impl Game {
+    /// Runs code with these arguments, as when a script is called, and returns what it returns.
+    /// The code runs for the same instances as `context`, but with its own local variables.
+    pub fn execute_with_arguments(
+        &mut self,
+        instructions: &[Instruction],
+        context: &Context,
+        values: [Value; 16],
+        count: usize,
+    ) -> gml::Result<Value> {
+        let mut context = Context::for_call(context);
+        let callers = std::mem::replace(&mut self.arguments, Arguments { values, count });
+        let result = self.execute(instructions, &mut context);
+        self.arguments = callers;
+        result.map(|_| context.return_value)
+    }
+
     pub fn execute(&mut self, instructions: &[Instruction], context: &mut Context) -> gml::Result<ReturnType> {
         for instruction in instructions.iter() {
             match self.exec_instruction(instruction, context)? {
@@ -411,18 +424,18 @@ impl Game {
                 match target {
                     Target::Single(None) => (),
                     Target::Single(Some(instance)) => {
-                        self.set_instance_var(instance, &accessor.var, array_index, value, context)?;
+                        self.set_instance_var(instance, &accessor.var, array_index, value)?;
                     },
                     Target::Objects(index) => {
                         let mut iter = self.room.instance_list.iter_by_identity(index);
                         while let Some(instance) = iter.next(&self.room.instance_list) {
-                            self.set_instance_var(instance, &accessor.var, array_index, value.clone(), context)?;
+                            self.set_instance_var(instance, &accessor.var, array_index, value.clone())?;
                         }
                     },
                     Target::All => {
                         let mut iter = self.room.instance_list.iter_by_drawing();
                         while let Some(instance) = iter.next(&self.room.instance_list) {
-                            self.set_instance_var(instance, &accessor.var, array_index, value.clone(), context)?;
+                            self.set_instance_var(instance, &accessor.var, array_index, value.clone())?;
                         }
                     },
                     Target::Global => {
@@ -507,7 +520,13 @@ impl Game {
             Instruction::Switch { input, cases, default, body } => {
                 let input = self.eval(input, context)?;
                 for (cond, start) in cases.iter() {
-                    if self.eval(cond, context)?.almost_equals(&input) {
+                    // A name that isn't known is no error here: the case just doesn't apply. I Wanna Escape The
+                    // Poolrooms was released with the name of a room that isn't in it, in a script for every step.
+                    let applies = match self.eval(cond, context) {
+                        Err(Error::UninitializedVariable(..)) => false,
+                        value => value?.almost_equals(&input),
+                    };
+                    if applies {
                         return Ok(match self.execute(&body[*start..], context)? {
                             ReturnType::Break => ReturnType::Normal,
                             x => x,
@@ -607,6 +626,54 @@ impl Game {
         Ok(ReturnType::Normal)
     }
 
+    /// Works out a function's arguments, and calls it with them. The outer result is an error in the arguments.
+    ///
+    /// gm8player: this used to make room for 16 of them every time, and most functions only take one or two.
+    #[inline]
+    fn call_with_args(
+        &mut self,
+        nodes: &[Node],
+        context: &mut Context,
+        address: usize,
+        function: impl FnOnce(&mut Self, &mut Context, &[Value]) -> gml::Result<Value>,
+    ) -> gml::Result<gml::Result<Value>> {
+        let call = |game: &mut Self, context: &mut Context, args: &[Value]| {
+            let result = function(game, context, args);
+            if crate::devtest::tracing() {
+                crate::devtest::trace_call(address, args, &result);
+            }
+            result
+        };
+        Ok(match nodes {
+            [] => call(self, context, &[]),
+            [a] => {
+                let args = [self.eval(a, context)?];
+                call(self, context, &args)
+            },
+            [a, b] => {
+                let args = [self.eval(a, context)?, self.eval(b, context)?];
+                call(self, context, &args)
+            },
+            [a, b, c] => {
+                let args = [self.eval(a, context)?, self.eval(b, context)?, self.eval(c, context)?];
+                call(self, context, &args)
+            },
+            _ => {
+                let args = self.eval_args(nodes, context)?;
+                call(self, context, &args[..nodes.len()])
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn eval_args(&mut self, nodes: &[Node], context: &mut Context) -> gml::Result<[Value; 16]> {
+        let mut args: [Value; 16] = Default::default();
+        for (node, arg) in nodes.iter().zip(&mut args) {
+            *arg = self.eval(node, context)?;
+        }
+        Ok(args)
+    }
+
     pub fn eval(&mut self, node: &Node, context: &mut Context) -> gml::Result<Value> {
         match node {
             Node::Literal { value } => Ok(value.clone()),
@@ -618,72 +685,49 @@ impl Game {
                 }
             },
             Node::ContextFunction { args, function } => {
-                let mut arg_values: [Value; 16] = Default::default();
-                for (src, dest) in args.iter().zip(arg_values.iter_mut()) {
-                    *dest = self.eval(src, context)?;
-                }
-                let result = function.0(self, context, &arg_values[..args.len()]);
-                if crate::devtest::tracing() {
-                    crate::devtest::trace_call(function.0 as usize, &arg_values[..args.len()], &result);
-                }
-                result
+                let result = self.call_with_args(args, context, function.0 as usize, |game, context, args| {
+                    function.0(game, context, args)
+                })?;
+                result.or_else(|error| self.function_error(error, function))
             },
             Node::StateFunction { args, function } => {
-                let mut arg_values: [Value; 16] = Default::default();
-                for (src, dest) in args.iter().zip(arg_values.iter_mut()) {
-                    *dest = self.eval(src, context)?;
-                }
-                let result = function.0(self, &arg_values[..args.len()]);
-                if crate::devtest::tracing() {
-                    crate::devtest::trace_call(function.0 as usize, &arg_values[..args.len()], &result);
-                }
-                result
+                let result = self.call_with_args(args, context, function.0 as usize, |game, _, args| {
+                    function.0(game, args)
+                })?;
+                result.or_else(|error| self.function_error(error, function))
             },
             Node::RoutineFunction { args, function } => {
-                let mut arg_values: [Value; 16] = Default::default();
-                for (src, dest) in args.iter().zip(arg_values.iter_mut()) {
-                    *dest = self.eval(src, context)?;
-                }
-                let result = function.0(self, &arg_values[..args.len()]);
-                if crate::devtest::tracing() {
-                    crate::devtest::trace_call(function.0 as usize, &arg_values[..args.len()], &result);
-                }
-                result
+                let result = self.call_with_args(args, context, function.0 as usize, |game, _, args| {
+                    function.0(game, args)
+                })?;
+                result.or_else(|error| self.function_error(error, function))
             },
             Node::ValueFunction { args, function } => {
-                let mut arg_values: [Value; 16] = Default::default();
-                for (src, dest) in args.iter().zip(arg_values.iter_mut()) {
-                    *dest = self.eval(src, context)?;
-                }
-                let result = function.0(&arg_values[..args.len()]);
-                if crate::devtest::tracing() {
-                    crate::devtest::trace_call(function.0 as usize, &arg_values[..args.len()], &result);
-                }
-                result
+                let result = self.call_with_args(args, context, function.0 as usize, |_, _, args| {
+                    function.0(args)
+                })?;
+                result.or_else(|error| self.function_error(error, function))
             },
             Node::Script { args, script_id } => {
                 if let Some(Some(script)) = self.assets.scripts.get(*script_id) {
                     let instructions = script.compiled.clone();
 
-                    let mut arg_values: [Value; 16] = Default::default();
-                    for (src, dest) in args.iter().zip(arg_values.iter_mut()) {
-                        *dest = self.eval(src, context)?;
-                    }
-
-                    let mut new_context = Context::copy_with_args(context, arg_values, args.len());
-                    self.execute(&instructions, &mut new_context)?;
-                    Ok(new_context.return_value)
+                    let arg_values = self.eval_args(args, context)?;
+                    self.execute_with_arguments(&instructions, context, arg_values, args.len()).map_err(|error| {
+                        let script = self.assets.scripts.get(*script_id).and_then(|s| s.as_ref());
+                        crate::devtest::trace_error(&error, || script.map(|s| s.name.to_string()));
+                        error
+                    })
                 } else {
                     Err(Error::NonexistentAsset(asset::Type::Script, *script_id as i32))
                 }
             },
             Node::ExtensionFunction { args, id } => {
-                let mut arg_values: [Value; 16] = Default::default();
-                for (src, dest) in args.iter().zip(arg_values.iter_mut()) {
-                    *dest = self.eval(src, context)?;
-                }
-
-                self.run_extension_function(*id, context, arg_values, args.len())
+                let arg_values = self.eval_args(args, context)?;
+                self.run_extension_function(*id, context, arg_values, args.len()).map_err(|error| {
+                    crate::devtest::trace_error(&error, || self.compiler.get_extension_function_name(*id));
+                    error
+                })
             },
             Node::Field { accessor } => {
                 let target = self.get_target(context, &accessor.owner, self.globalvars.contains(&accessor.index))?;
@@ -1029,24 +1073,24 @@ impl Game {
             InstanceVariable::TimelineRunning => Ok(instance.timeline_running.get().into()),
             InstanceVariable::TimelineLoop => Ok(instance.timeline_loop.get().into()),
             InstanceVariable::ArgumentRelative => Ok(context.relative.into()),
-            InstanceVariable::Argument0 => self.get_argument(context, 0),
-            InstanceVariable::Argument1 => self.get_argument(context, 1),
-            InstanceVariable::Argument2 => self.get_argument(context, 2),
-            InstanceVariable::Argument3 => self.get_argument(context, 3),
-            InstanceVariable::Argument4 => self.get_argument(context, 4),
-            InstanceVariable::Argument5 => self.get_argument(context, 5),
-            InstanceVariable::Argument6 => self.get_argument(context, 6),
-            InstanceVariable::Argument7 => self.get_argument(context, 7),
-            InstanceVariable::Argument8 => self.get_argument(context, 8),
-            InstanceVariable::Argument9 => self.get_argument(context, 9),
-            InstanceVariable::Argument10 => self.get_argument(context, 10),
-            InstanceVariable::Argument11 => self.get_argument(context, 11),
-            InstanceVariable::Argument12 => self.get_argument(context, 12),
-            InstanceVariable::Argument13 => self.get_argument(context, 13),
-            InstanceVariable::Argument14 => self.get_argument(context, 14),
-            InstanceVariable::Argument15 => self.get_argument(context, 15),
-            InstanceVariable::Argument => self.get_argument(context, array_index as usize),
-            InstanceVariable::ArgumentCount => Ok(context.argument_count.into()),
+            InstanceVariable::Argument0 => self.get_argument(0),
+            InstanceVariable::Argument1 => self.get_argument(1),
+            InstanceVariable::Argument2 => self.get_argument(2),
+            InstanceVariable::Argument3 => self.get_argument(3),
+            InstanceVariable::Argument4 => self.get_argument(4),
+            InstanceVariable::Argument5 => self.get_argument(5),
+            InstanceVariable::Argument6 => self.get_argument(6),
+            InstanceVariable::Argument7 => self.get_argument(7),
+            InstanceVariable::Argument8 => self.get_argument(8),
+            InstanceVariable::Argument9 => self.get_argument(9),
+            InstanceVariable::Argument10 => self.get_argument(10),
+            InstanceVariable::Argument11 => self.get_argument(11),
+            InstanceVariable::Argument12 => self.get_argument(12),
+            InstanceVariable::Argument13 => self.get_argument(13),
+            InstanceVariable::Argument14 => self.get_argument(14),
+            InstanceVariable::Argument15 => self.get_argument(15),
+            InstanceVariable::Argument => self.get_argument(array_index as usize),
+            InstanceVariable::ArgumentCount => Ok(self.arguments.count.into()),
             InstanceVariable::Room => Ok(self.room.id.into()),
             InstanceVariable::RoomFirst => match self.room_order.get(0) {
                 Some(room) => Ok((*room).into()),
@@ -1164,16 +1208,16 @@ impl Game {
                 Ok(self.room.views.get(array_index as usize).unwrap_or(&self.room.views[0]).visible.into())
             },
             InstanceVariable::ViewXview => {
-                Ok(self.room.views.get(array_index as usize).unwrap_or(&self.room.views[0]).source_x.into())
+                Ok(self.room.views.get(array_index as usize).unwrap_or(&self.room.views[0]).source()[0].into())
             },
             InstanceVariable::ViewYview => {
-                Ok(self.room.views.get(array_index as usize).unwrap_or(&self.room.views[0]).source_y.into())
+                Ok(self.room.views.get(array_index as usize).unwrap_or(&self.room.views[0]).source()[1].into())
             },
             InstanceVariable::ViewWview => {
-                Ok(self.room.views.get(array_index as usize).unwrap_or(&self.room.views[0]).source_w.into())
+                Ok(self.room.views.get(array_index as usize).unwrap_or(&self.room.views[0]).source()[2].into())
             },
             InstanceVariable::ViewHview => {
-                Ok(self.room.views.get(array_index as usize).unwrap_or(&self.room.views[0]).source_h.into())
+                Ok(self.room.views.get(array_index as usize).unwrap_or(&self.room.views[0]).source()[3].into())
             },
             InstanceVariable::ViewXport => {
                 Ok(self.room.views.get(array_index as usize).unwrap_or(&self.room.views[0]).port_x.into())
@@ -1269,7 +1313,6 @@ impl Game {
         var: &InstanceVariable,
         array_index: u32,
         value: Value,
-        context: &mut Context,
     ) -> gml::Result<()> {
         let instance = self.room.instance_list.get(instance_handle);
 
@@ -1377,23 +1420,27 @@ impl Game {
             InstanceVariable::TimelineSpeed => instance.timeline_speed.set(value.into()),
             InstanceVariable::TimelineRunning => instance.timeline_running.set(value.is_truthy()),
             InstanceVariable::TimelineLoop => instance.timeline_loop.set(value.is_truthy()),
-            InstanceVariable::Argument0 => self.set_argument(context, 0, value)?,
-            InstanceVariable::Argument1 => self.set_argument(context, 1, value)?,
-            InstanceVariable::Argument2 => self.set_argument(context, 2, value)?,
-            InstanceVariable::Argument3 => self.set_argument(context, 3, value)?,
-            InstanceVariable::Argument4 => self.set_argument(context, 4, value)?,
-            InstanceVariable::Argument5 => self.set_argument(context, 5, value)?,
-            InstanceVariable::Argument6 => self.set_argument(context, 6, value)?,
-            InstanceVariable::Argument7 => self.set_argument(context, 7, value)?,
-            InstanceVariable::Argument8 => self.set_argument(context, 8, value)?,
-            InstanceVariable::Argument9 => self.set_argument(context, 9, value)?,
-            InstanceVariable::Argument10 => self.set_argument(context, 10, value)?,
-            InstanceVariable::Argument11 => self.set_argument(context, 11, value)?,
-            InstanceVariable::Argument12 => self.set_argument(context, 12, value)?,
-            InstanceVariable::Argument13 => self.set_argument(context, 13, value)?,
-            InstanceVariable::Argument14 => self.set_argument(context, 14, value)?,
-            InstanceVariable::Argument15 => self.set_argument(context, 15, value)?,
-            InstanceVariable::Argument => self.set_argument(context, array_index as usize, value)?,
+            InstanceVariable::Argument0 => self.set_argument(0, value)?,
+            InstanceVariable::Argument1 => self.set_argument(1, value)?,
+            InstanceVariable::Argument2 => self.set_argument(2, value)?,
+            InstanceVariable::Argument3 => self.set_argument(3, value)?,
+            InstanceVariable::Argument4 => self.set_argument(4, value)?,
+            InstanceVariable::Argument5 => self.set_argument(5, value)?,
+            InstanceVariable::Argument6 => self.set_argument(6, value)?,
+            InstanceVariable::Argument7 => self.set_argument(7, value)?,
+            InstanceVariable::Argument8 => self.set_argument(8, value)?,
+            InstanceVariable::Argument9 => self.set_argument(9, value)?,
+            InstanceVariable::Argument10 => self.set_argument(10, value)?,
+            InstanceVariable::Argument11 => self.set_argument(11, value)?,
+            InstanceVariable::Argument12 => self.set_argument(12, value)?,
+            InstanceVariable::Argument13 => self.set_argument(13, value)?,
+            InstanceVariable::Argument14 => self.set_argument(14, value)?,
+            InstanceVariable::Argument15 => self.set_argument(15, value)?,
+            // gm8player: all 16 can be set like this, however many were passed. GM8.2's code_compile does that
+            InstanceVariable::Argument => match self.arguments.values.get_mut(array_index as usize) {
+                Some(argument) => *argument = value,
+                None => self.set_argument(array_index as usize, value)?,
+            },
             InstanceVariable::Room => self.scene_change = Some(SceneChange::Room(value.into())),
             InstanceVariable::TransitionKind => self.transition_kind = value.into(),
             InstanceVariable::TransitionSteps => self.transition_steps = value.into(),
@@ -1482,22 +1529,10 @@ impl Game {
                 Some(view) => view.visible = value.is_truthy(),
                 None => self.room.views[0].visible = value.is_truthy(),
             },
-            InstanceVariable::ViewXview => match self.room.views.get_mut(array_index as usize) {
-                Some(view) => view.source_x = value.into(),
-                None => self.room.views[0].source_x = value.into(),
-            },
-            InstanceVariable::ViewYview => match self.room.views.get_mut(array_index as usize) {
-                Some(view) => view.source_y = value.into(),
-                None => self.room.views[0].source_y = value.into(),
-            },
-            InstanceVariable::ViewWview => match self.room.views.get_mut(array_index as usize) {
-                Some(view) => view.source_w = value.into(),
-                None => self.room.views[0].source_w = value.into(),
-            },
-            InstanceVariable::ViewHview => match self.room.views.get_mut(array_index as usize) {
-                Some(view) => view.source_h = value.into(),
-                None => self.room.views[0].source_h = value.into(),
-            },
+            InstanceVariable::ViewXview => self.set_view_source(array_index, 0, value),
+            InstanceVariable::ViewYview => self.set_view_source(array_index, 1, value),
+            InstanceVariable::ViewWview => self.set_view_source(array_index, 2, value),
+            InstanceVariable::ViewHview => self.set_view_source(array_index, 3, value),
             InstanceVariable::ViewXport => match self.room.views.get_mut(array_index as usize) {
                 Some(view) => view.port_x = value.into(),
                 None => self.room.views[0].port_x = value.into(),
@@ -1597,6 +1632,14 @@ impl Game {
         Ok(())
     }
 
+    /// gm8player: sets view_xview (0), view_yview (1), view_wview (2) or view_hview (3) of a view. GameMaker 8 rounds
+    /// them, and GameMaker: Studio keeps their fractions.
+    fn set_view_source(&mut self, view: u32, index: usize, value: Value) {
+        let value = if self.gms.is_some() { value.into() } else { f64::from(i32::from(value)) };
+        let view = if (view as usize) < self.room.views.len() { view as usize } else { 0 };
+        self.room.views[view].set_source(index, value);
+    }
+
     // Gets the sprite associated with an instance's sprite_index
     pub fn get_instance_sprite(&self, instance: usize) -> Option<&asset::Sprite> {
         let instance = self.room.instance_list.get(instance);
@@ -1624,8 +1667,8 @@ impl Game {
 
     // Gets an argument from the context. If the argument is out-of-bounds, then it will either
     // return an error or return 0.0, depending on the uninit_args_are_zero setting.
-    fn get_argument(&self, context: &Context, arg: usize) -> gml::Result<Value> {
-        if let Some(value) = context.arguments.get(arg) {
+    fn get_argument(&self, arg: usize) -> gml::Result<Value> {
+        if let Some(value) = self.arguments.values.get(arg) {
             Ok(value.clone())
         } else {
             if self.uninit_args_are_zero {
@@ -1638,9 +1681,9 @@ impl Game {
 
     // Sets an argument from the context. If the argument is out-of-bounds, then it will either
     // return an error or return 0.0, depending on the uninit_args_are_zero setting.
-    fn set_argument(&self, context: &mut Context, arg: usize, value: Value) -> gml::Result<()> {
-        let arg_count = context.argument_count;
-        match context.arguments.get_mut(arg) {
+    fn set_argument(&mut self, arg: usize, value: Value) -> gml::Result<()> {
+        let arg_count = self.arguments.count;
+        match self.arguments.values.get_mut(arg) {
             Some(a) if arg < arg_count || self.uninit_args_are_zero => Ok(*a = value),
             None if self.uninit_args_are_zero => Ok(()), // This corrupts stack in GM8...
             _ => Err(Error::UninitializedArgument(arg)),

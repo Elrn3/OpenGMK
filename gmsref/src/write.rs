@@ -77,6 +77,8 @@ pub struct Room {
     pub height: u32,
     pub speed: u32,
     pub persistent: bool,
+    /// The size of the first view and of its port, if the room uses views
+    pub view: Option<(i32, i32)>,
     pub colour: u32,
     pub creation_code: i32,
     pub instances: Vec<RoomInstance>,
@@ -430,7 +432,7 @@ impl Game {
                 o.u32(room.colour);
                 o.bool(true); // show the colour
                 o.i32(room.creation_code);
-                o.u32(2); // flags: no views
+                o.u32(if room.view.is_some() { 3 } else { 2 }); // flags: 1 for views
                 let lists_at = o.pos();
                 for _ in 0..4 {
                     o.u32(0); // backgrounds, views, instances, tiles: filled in below
@@ -466,15 +468,11 @@ impl Game {
                 let views = o.list(8);
                 for v in 0..8 {
                     o.point(views, v);
-                    o.bool(false);
-                    o.i32(0);
-                    o.i32(0);
-                    o.i32(room.width as i32);
-                    o.i32(room.height as i32);
-                    o.i32(0);
-                    o.i32(0);
-                    o.i32(room.width as i32);
-                    o.i32(room.height as i32);
+                    o.bool(v == 0 && room.view.is_some());
+                    let (width, height) = room.view.unwrap_or((room.width as i32, room.height as i32));
+                    for value in [0, 0, width, height, 0, 0, width, height] {
+                        o.i32(value);
+                    }
                     o.u32(32);
                     o.u32(32);
                     o.i32(-1);

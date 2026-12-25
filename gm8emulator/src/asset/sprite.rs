@@ -89,26 +89,32 @@ pub fn process_image(image: &mut RgbaImage, removeback: bool, smooth: bool, fill
     }
     if removeback {
         // make lerping less ugly
-        for y in 0..image.height() {
-            for x in 0..image.width() {
-                if image.get_pixel(x, y)[3] == 0 {
-                    let (sx, sy) = if x > 0 && image.get_pixel(x - 1, y)[3] != 0 {
-                        (x - 1, y)
-                    } else if x < image.width() - 1 && image.get_pixel(x + 1, y)[3] != 0 {
-                        (x + 1, y)
-                    } else if y > 0 && image.get_pixel(x, y - 1)[3] != 0 {
-                        (x, y - 1)
-                    } else if y < image.height() - 1 && image.get_pixel(x, y + 1)[3] != 0 {
-                        (x, y + 1)
-                    } else {
-                        continue
-                    };
-                    let src = *image.get_pixel(sx, sy);
-                    let dst = image.get_pixel_mut(x, y);
-                    dst[0] = src[0];
-                    dst[1] = src[1];
-                    dst[2] = src[2];
-                }
+        spread_colours(image);
+    }
+}
+
+/// Gives transparent pixels the colour of a neighbour that isn't, so that none of what's under them shows at the edges
+/// when the image is drawn scaled
+pub fn spread_colours(image: &mut RgbaImage) {
+    for y in 0..image.height() {
+        for x in 0..image.width() {
+            if image.get_pixel(x, y)[3] == 0 {
+                let (sx, sy) = if x > 0 && image.get_pixel(x - 1, y)[3] != 0 {
+                    (x - 1, y)
+                } else if x < image.width() - 1 && image.get_pixel(x + 1, y)[3] != 0 {
+                    (x + 1, y)
+                } else if y > 0 && image.get_pixel(x, y - 1)[3] != 0 {
+                    (x, y - 1)
+                } else if y < image.height() - 1 && image.get_pixel(x, y + 1)[3] != 0 {
+                    (x, y + 1)
+                } else {
+                    continue
+                };
+                let src = *image.get_pixel(sx, sy);
+                let dst = image.get_pixel_mut(x, y);
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
             }
         }
     }

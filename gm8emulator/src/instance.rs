@@ -2,13 +2,13 @@ use crate::{
     asset::{Object, Sprite},
     gml::{InstanceVariable, Value},
     math::Real,
+    numbermap::{NumberMap, NumberSet},
     types::ID,
     util,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
     f64,
     rc::Rc,
 };
@@ -168,32 +168,36 @@ pub struct Instance {
     pub bbox_bottom: Cell<i32>,
     pub bbox_is_stale: Cell<bool>,
 
-    pub fields: RefCell<HashMap<usize, Field>>,
+    pub fields: RefCell<NumberMap<usize, Field>>,
     /// gm8player: the variables of a GameMaker: Studio game (see gms/vm.rs). Not saved in savestates.
     #[serde(skip)]
-    pub gms_vars: RefCell<HashMap<u32, crate::gms::vm::Var>>,
+    pub gms_vars: RefCell<NumberMap<u32, crate::gms::vm::Var>>,
     /// gm8player: when this instance joined its object's list in a GameMaker: Studio game (see instancelist.rs)
     #[serde(skip)]
     pub gms_serial: Cell<u64>,
+    /// gm8player: the depth this instance was put into the drawing order with in a GameMaker: Studio game. A change of
+    /// `depth` only counts there later (see instancelist.rs)
+    #[serde(skip)]
+    pub gms_placed_depth: Cell<Real>,
     /// gm8player: whether this instance was outside the room when last looked at, in a GameMaker: Studio game, whose
     /// outside room event only runs as it goes out (see game/events.rs)
     #[serde(skip)]
     pub gms_outside: Cell<bool>,
-    pub alarms: RefCell<HashMap<u32, i32>>,
+    pub alarms: RefCell<NumberMap<u32, i32>>,
 
-    pub parents: Rc<RefCell<HashSet<i32>>>,
+    pub parents: Rc<RefCell<NumberSet<i32>>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Field {
     Single(Value),
-    Array(HashMap<u32, Value>),
+    Array(NumberMap<u32, Value>),
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct DummyFieldHolder {
-    pub fields: HashMap<usize, Field>,
-    pub vars: HashMap<InstanceVariable, Field>,
+    pub fields: NumberMap<usize, Field>,
+    pub vars: NumberMap<InstanceVariable, Field>,
 }
 
 impl Instance {
@@ -289,11 +293,12 @@ impl Instance {
             bbox_right: Cell::new(BBOX_DEFAULT),
             bbox_bottom: Cell::new(BBOX_DEFAULT),
             bbox_is_stale: Cell::new(true),
-            fields: RefCell::new(HashMap::new()),
-            gms_vars: RefCell::new(HashMap::new()),
+            fields: Default::default(),
+            gms_vars: Default::default(),
             gms_serial: Cell::new(0),
+            gms_placed_depth: Cell::new(Real::default()),
             gms_outside: Cell::new(false),
-            alarms: RefCell::new(HashMap::new()),
+            alarms: Default::default(),
         }
     }
 
@@ -552,7 +557,7 @@ impl Field {
         match index {
             0 => Self::Single(value),
             i => {
-                let mut array = HashMap::new();
+                let mut array = NumberMap::default();
                 array.insert(i, value);
                 Self::Array(array)
             },
@@ -583,7 +588,7 @@ impl Field {
                     *v = value;
                 },
                 i => {
-                    let mut array = HashMap::with_capacity(2);
+                    let mut array = NumberMap::with_capacity_and_hasher(2, Default::default());
                     array.insert(0, v.clone());
                     array.insert(i, value);
                     *self = Self::Array(array);
@@ -598,6 +603,6 @@ impl Field {
 
 impl DummyFieldHolder {
     pub fn new() -> Self {
-        Self { fields: HashMap::new(), vars: HashMap::new() }
+        Self::default()
     }
 }
